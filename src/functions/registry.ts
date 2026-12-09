@@ -90,7 +90,7 @@ export interface FunctionDef {
   readonly invoke: (ctx: EvalContext, args: readonly Node[]) => CellValue;
 }
 
-interface SpecBase<S extends readonly ArgKind[]> {
+export interface SpecBase<S extends readonly ArgKind[]> {
   readonly name: string;
   readonly args: S;
   readonly minArgs?: number;
@@ -98,10 +98,23 @@ interface SpecBase<S extends readonly ArgKind[]> {
   readonly volatile?: boolean;
 }
 
-type Impl<S extends readonly ArgKind[], V extends ArgKind | undefined> = V extends ArgKind
+export type Impl<S extends readonly ArgKind[], V extends ArgKind | undefined> = V extends ArgKind
   ? (ctx: EvalContext, ...args: [...ArgValues<S>, ...ArgValue<V>[]]) => CellValue
   : (ctx: EvalContext, ...args: ArgValues<S>) => CellValue;
 
+/**
+ * Define a spreadsheet function with a typed signature. The argument
+ * kinds tuple determines the implementation parameter types.
+ *
+ * @example
+ * ```ts
+ * const double = defineFunction({
+ *   name: "DOUBLE",
+ *   args: ["number"] as const,
+ *   impl: (_ctx, n) => num(n * 2),
+ * });
+ * ```
+ */
 export function defineFunction<
   S extends readonly ArgKind[],
   V extends ArgKind | undefined = undefined,

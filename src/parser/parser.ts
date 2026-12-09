@@ -628,7 +628,14 @@ function errorLiteral(text: string): CellValue | undefined {
   }
 }
 
-/** Parse a formula body (without the leading "="). */
+/**
+ * Parse a formula body (without the leading "=").
+ *
+ * @example
+ * ```ts
+ * const ast = parseFormula("SUM(A1:A3)+1");
+ * ```
+ */
 export function parseFormula(src: string, options: ParseOptions = {}): Node {
   return new Parser(src, options).parse();
 }

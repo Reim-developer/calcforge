@@ -2,10 +2,13 @@
   "description": "TypeScript spreadsheet formula engine: typed workbook API, dependency-graph recalculation, Excel-compatible function library, zero runtime dependencies.",
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@formulajs/formulajs": "^4.6.1",
     "@types/node": "^22.0.0",
     "eslint": "^10.16.0",
     "eslint-config-prettier": "^10.2.0",
+    "fast-formula-parser": "^1.0.19",
     "prettier": "^3.10.2",
+    "typedoc": "^0.28.20",
     "typescript": "^5.7.0",
     "typescript-eslint": "^8.75.0",
     "vitest": "^2.1.0"
@@ -46,12 +49,14 @@
     "bench": "vitest bench --run",
     "build": "rm -rf dist && tsc -p tsconfig.esm.json && tsc -p tsconfig.cjs.json && node scripts/fix-cjs.mjs",
     "corpus": "python3 scripts/generate-corpus.py",
-    "lint": "eslint . && prettier --check .",
+    "lint": "eslint . && prettier --check . && node scripts/check-typography.mjs",
     "test": "vitest run",
     "test:watch": "vitest",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint:fix": "eslint . --fix && prettier --write .",
-    "format": "prettier --write ."
+    "format": "prettier --write .",
+    "check:typography": "node scripts/check-typography.mjs",
+    "docs:api": "typedoc"
   },
   "sideEffects": false,
   "type": "module",

@@ -111,6 +111,14 @@ export function parseR1C1(text: string, origin: CellCoord): CellCoord | undefine
 declare const addrBrand: unique symbol;
 export type CellAddress = string & { readonly [addrBrand]: "CellAddress" };
 
+/**
+ * Validate and brand an A1 cell address.
+ *
+ * @example
+ * ```ts
+ * const addr = cellAddress("B12");
+ * ```
+ */
 export function cellAddress(text: string): CellAddress {
   const parsed = parseA1(text);
   if (!parsed) throw new Error(`invalid cell address: ${text}`);

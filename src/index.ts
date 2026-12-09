@@ -12,6 +12,7 @@ export {
   lettersToCol,
   parseA1,
   parseR1C1,
+  type ParsedA1,
   row,
   type CellAddress,
   type CellCoord,
@@ -19,7 +20,7 @@ export {
   type RangeCoord,
   type RowIndex,
 } from "./parser/address.js";
-export type { Node, Precedents } from "./parser/ast.js";
+export type { BinaryOp, Node, Precedents } from "./parser/ast.js";
 export { collectPrecedents } from "./parser/ast.js";
 export {
   compareValues,
@@ -51,6 +52,8 @@ export {
   type ArgValues,
   type EvalContext,
   type FunctionDef,
+  type Impl,
+  type SpecBase,
 } from "./functions/registry.js";
 export { parseFormula, FormulaParseError, type ParseOptions } from "./parser/parser.js";
 export {

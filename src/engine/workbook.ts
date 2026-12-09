@@ -73,6 +73,17 @@ interface CellRecord {
   parseError: boolean;
 }
 
+/**
+ * A single sheet. Cell access is typed: getNumber, getString, and
+ * getBoolean return undefined when the cell holds another type.
+ *
+ * @example
+ * ```ts
+ * const sheet = new Workbook().sheet("Data");
+ * sheet.setCell("A1", "label");
+ * sheet.getString("A1"); // "label"
+ * ```
+ */
 export class Sheet {
   constructor(
     private readonly workbook: Workbook,
@@ -113,6 +124,21 @@ export class Sheet {
   }
 }
 
+/**
+ * A workbook of sheets with formula calculation.
+ *
+ * @example
+ * ```ts
+ * const wb = new Workbook();
+ * const sheet = wb.sheet("Sheet1");
+ * sheet.setCell("A1", 2);
+ * sheet.setFormula("A2", "A1*3");
+ * sheet.getNumber("A2"); // 6
+ * ```
+ *
+ * The complete, test-executed example:
+ * {@includeCode ../../examples/basic.ts}
+ */
 export class Workbook implements WorkbookReader {
   private readonly sheets = new Map<string, Map<string, CellRecord>>();
   private readonly sheetOrder: string[] = [];
@@ -124,6 +150,9 @@ export class Workbook implements WorkbookReader {
   private readonly randomFn: () => number;
   /** Evaluation stack for cycle detection: keys currently evaluating. */
   private readonly evaluating = new Set<string>();
+  /** Lazily built dependents index; invalidated when formulas change. */
+  private dependentsIndex: Map<string, CellRecord[]> | undefined;
+  private rangeDependents: CellRecord[] = [];
   private readonly cycleMembers = new Set<string>();
 
   constructor(options: WorkbookOptions = {}) {
@@ -238,6 +267,7 @@ export class Workbook implements WorkbookReader {
       rec.volatile = false;
     }
     rec.dirty = true;
+    this.dependentsIndex = undefined;
     this.markDependentsDirty(sheet, coord.row, coord.col);
   }
 
@@ -329,30 +359,35 @@ export class Workbook implements WorkbookReader {
     return found;
   }
 
-  private dependentsOf(sheet: string, r: number, c: number): CellRecord[] {
-    const out: CellRecord[] = [];
+  private buildDependentsIndex(): void {
+    this.dependentsIndex = new Map();
+    this.rangeDependents = [];
     for (const sheetMap of this.sheets.values()) {
       for (const rec of sheetMap.values()) {
         if (!rec.precedents) continue;
-        if (rec.sheet === sheet && rec.row === r && rec.col === c) continue;
-        let hit = false;
         for (const cell of rec.precedents.cells) {
-          const cellSheet = cell.sheet ?? rec.sheet;
-          if (cellSheet === sheet && cell.coord.row === r && cell.coord.col === c) {
-            hit = true;
-            break;
-          }
+          const key = cellKey(cell.sheet ?? rec.sheet, cell.coord.row, cell.coord.col);
+          const list = this.dependentsIndex.get(key) ?? [];
+          list.push(rec);
+          this.dependentsIndex.set(key, list);
         }
-        if (!hit) {
-          for (const range of rec.precedents.ranges) {
-            const normalized = normalizeRange({ ...range, sheet: range.sheet ?? rec.sheet });
-            if (rangeContains(normalized, sheet, r, c)) {
-              hit = true;
-              break;
-            }
-          }
+        if (rec.precedents.ranges.length > 0) this.rangeDependents.push(rec);
+      }
+    }
+  }
+
+  private dependentsOf(sheet: string, r: number, c: number): CellRecord[] {
+    if (!this.dependentsIndex) this.buildDependentsIndex();
+    const out: CellRecord[] = [...(this.dependentsIndex?.get(cellKey(sheet, r, c)) ?? [])];
+    for (const rec of this.rangeDependents) {
+      if (!rec.precedents) continue;
+      if (rec.sheet === sheet && rec.row === r && rec.col === c) continue;
+      for (const range of rec.precedents.ranges) {
+        const normalized = normalizeRange({ ...range, sheet: range.sheet ?? rec.sheet });
+        if (rangeContains(normalized, sheet, r, c)) {
+          out.push(rec);
+          break;
         }
-        if (hit) out.push(rec);
       }
     }
     return out;

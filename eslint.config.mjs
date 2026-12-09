@@ -5,7 +5,13 @@ import prettier from "eslint-config-prettier";
 
 export default tseslint.config(
   {
-    ignores: ["dist/**", "node_modules/**", "tests/corpus/**", "tests/corpus-raw/**"],
+    ignores: [
+      "dist/**",
+      "node_modules/**",
+      "tests/corpus/**",
+      "tests/corpus-raw/**",
+      "docs/api-reference/**",
+    ],
   },
   eslint.configs.recommended,
   ...tseslint.configs.strictTypeChecked,

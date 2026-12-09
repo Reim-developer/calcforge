@@ -61,6 +61,15 @@ function errorFromText(text: string): CellValue {
   return code ? err(code) : err("#VALUE!");
 }
 
+/**
+ * Read an XLSX file into sheets, formulas, and cached values.
+ *
+ * @example
+ * ```ts
+ * const parsed = readXlsx(bytes);
+ * parsed.sheets; // ["Sheet1"]
+ * ```
+ */
 export function readXlsx(data: Uint8Array): XlsxWorkbookData {
   const entries = unzip(data);
   const byName = new Map(entries.map((e) => [e.name, e.data]));
@@ -170,7 +179,15 @@ export function readXlsx(data: Uint8Array): XlsxWorkbookData {
   return { sheets: sheetInfos.map((s) => s.name), cells };
 }
 
-/** Load an XLSX file into a Workbook (formulas become live). */
+/**
+ * Load an XLSX file into a Workbook (formulas become live).
+ *
+ * @example
+ * ```ts
+ * const wb = workbookFromXlsx(bytes);
+ * wb.recalculate();
+ * ```
+ */
 export function workbookFromXlsx(data: Uint8Array, options: WorkbookOptions = {}): Workbook {
   const parsed = readXlsx(data);
   const wb = new Workbook(options);
