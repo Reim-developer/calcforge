@@ -11,7 +11,7 @@
  * Fix: EPOCH_OFFSET = 25568 in src/dates.ts.
  */
 import { describe, expect, it } from "vitest";
-import { Workbook } from "../../src/index.js";
+import { Workbook } from "calcforge";
 
 describe("regression 001: date serial epoch offset", () => {
   it("DATE(2024,1,15) is serial 45306", () => {

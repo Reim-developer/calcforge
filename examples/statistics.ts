@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 // Example: criteria-based aggregation and statistics.
-import { Workbook } from "../src/index.js";
+import { Workbook } from "calcforge";
 import { check, printWhenMain } from "./check.js";
 
 export function run(): string[] {

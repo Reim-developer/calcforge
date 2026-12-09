@@ -54,7 +54,7 @@ in the test suite.
 ## Performance
 
 Measured performance claims and reproduction instructions are in
-[performance.md](performance.md).
+[docs/performance.md](docs/performance.md).
 
 ## License
 

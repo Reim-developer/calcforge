@@ -1,0 +1,33 @@
+/**
+ * @license
+ * Copyright 2026 Scheherazade
+ * SPDX-License-Identifier: Apache-2.0
+ */
+import { bench, describe } from "vitest";
+import { Workbook } from "calcforge";
+
+describe("recalculation", () => {
+  const chain = new Workbook();
+  const cs = chain.sheet("Sheet1");
+  cs.setCell("A1", 1);
+  for (let r = 2; r <= 1000; r += 1) cs.setFormula(`A${r}`, `A${r - 1}+1`);
+  chain.recalculate();
+  let tick = 0;
+  bench("1000-cell chain, one input change", () => {
+    tick += 1;
+    cs.setCell("A1", tick);
+    chain.recalculate();
+  });
+
+  const wide = new Workbook();
+  const ws = wide.sheet("Sheet1");
+  for (let r = 1; r <= 500; r += 1) ws.setCell(`A${r}`, r);
+  ws.setFormula("B1", "SUM(A1:A500)");
+  ws.setFormula("B2", "AVERAGE(A1:A500)");
+  wide.recalculate();
+  bench("wide range aggregate recalc", () => {
+    tick += 1;
+    ws.setCell("A250", tick);
+    wide.recalculate();
+  });
+});

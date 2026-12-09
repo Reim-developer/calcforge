@@ -5,7 +5,7 @@
  */
 // Example: lookup and criteria functions over a small table, plus a
 // custom function registered through the typed registry.
-import { defaultRegistry, defineFunction, num, Workbook } from "../src/index.js";
+import { defaultRegistry, defineFunction, num, Workbook } from "calcforge";
 import { check, printWhenMain } from "./check.js";
 
 export function run(): string[] {

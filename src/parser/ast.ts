@@ -4,18 +4,31 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 import type { CellCoord, RangeCoord } from "./address.js";
+import { sharedInterner } from "./interner.js";
 import type { CellValue } from "../engine/types.js";
 
 export type BinaryOp = "+" | "-" | "*" | "/" | "^" | "&" | "=" | "<>" | "<" | "<=" | ">" | ">=";
 
 export type Node =
   | { readonly type: "literal"; readonly value: CellValue }
-  | { readonly type: "reference"; readonly sheet: string | undefined; readonly coord: CellCoord }
+  | {
+      readonly type: "reference";
+      readonly sheet: string | undefined;
+      readonly sheetId: number | undefined;
+      readonly coord: CellCoord;
+    }
   | { readonly type: "range"; readonly range: RangeCoord }
   | { readonly type: "name"; readonly name: string }
   | { readonly type: "unary"; readonly op: "-" | "+" | "%"; readonly operand: Node }
   | { readonly type: "binary"; readonly op: BinaryOp; readonly left: Node; readonly right: Node }
-  | { readonly type: "call"; readonly name: string; readonly args: readonly Node[] }
+  | {
+      readonly type: "call";
+      /** Canonical (upper-case) function name. */
+      readonly name: string;
+      /** Interned function-name id for registry dispatch. */
+      readonly nameId: number;
+      readonly args: readonly Node[];
+    }
   | { readonly type: "array"; readonly rows: readonly (readonly Node[])[] }
   | { readonly type: "missing" }
   | { readonly type: "error"; readonly value: CellValue };
@@ -33,7 +46,10 @@ export function collectPrecedents(node: Node): Precedents {
   const walk = (n: Node): void => {
     switch (n.type) {
       case "reference":
-        cells.push({ sheet: n.sheet, coord: n.coord });
+        cells.push({
+          sheet: n.sheetId !== undefined ? sharedInterner.sheetName(n.sheetId) : n.sheet,
+          coord: n.coord,
+        });
         break;
       case "range":
         ranges.push(n.range);

@@ -12,7 +12,7 @@
  * src/parser.ts.
  */
 import { describe, expect, it } from "vitest";
-import { Workbook } from "../../src/index.js";
+import { Workbook } from "calcforge";
 
 describe("regression 004: R1C1 bracket offsets lex", () => {
   it("R[-1]C[-1] resolves relative to the origin cell", () => {

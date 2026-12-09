@@ -56,6 +56,7 @@ export {
   type SpecBase,
 } from "./functions/registry.js";
 export { parseFormula, FormulaParseError, type ParseOptions } from "./parser/parser.js";
+export { Interner, sharedInterner } from "./parser/interner.js";
 export {
   assertNever,
   bool,

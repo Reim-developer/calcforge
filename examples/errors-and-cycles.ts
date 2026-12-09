@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 // Example: errors are values; cycles produce #CYCLE! and never hang.
-import { Workbook } from "../src/index.js";
+import { Workbook } from "calcforge";
 import { check, printWhenMain } from "./check.js";
 
 export function run(): string[] {

@@ -8,6 +8,14 @@
  * reference/range, unary minus, percent, exponentiation (left-associative
  * in Excel), multiplication/division, addition/subtraction, concatenation,
  * comparison. Unary minus binds tighter than ^, so -2^2 = 4.
+ *
+ * The lexer is pull-based: the parser requests tokens one at a time and
+ * no token array is materialized. Character classification uses a
+ * Uint8Array table indexed by char code for ASCII; non-ASCII characters
+ * take a Unicode property-escape slow path so identifiers may contain
+ * Unicode letters (sheet names, defined names). Token text is produced
+ * with slice, never char-by-char concatenation. Error positions are
+ * UTF-16 code-unit offsets into the formula string.
  */
 import {
   col,
@@ -23,6 +31,7 @@ import {
   type RangeCoord,
 } from "./address.js";
 import type { BinaryOp, Node } from "./ast.js";
+import { sharedInterner } from "./interner.js";
 import { bool, err, num, str, type CellValue } from "../engine/types.js";
 
 export class FormulaParseError extends Error {
@@ -33,213 +42,194 @@ export class FormulaParseError extends Error {
   }
 }
 
-interface Token {
-  readonly kind:
-    | "number"
-    | "string"
-    | "ident"
-    | "ref"
-    | "sheetRef"
-    | "op"
-    | "lparen"
-    | "rparen"
-    | "comma"
-    | "colon"
-    | "lbrace"
-    | "rbrace"
-    | "semicolon"
-    | "percent"
-    | "eof";
-  readonly text: string;
-  readonly pos: number;
-  readonly sheet?: string;
-  readonly sheetQuoted?: boolean;
+// Character classes (bit flags).
+const C_DIGIT = 1;
+const C_IDENT_START = 2;
+const C_IDENT_PART = 4;
+const C_WS = 8;
+
+const CHAR_CLASS = new Uint8Array(128);
+for (let c = 48; c <= 57; c += 1) CHAR_CLASS[c] = C_DIGIT | C_IDENT_PART;
+for (let c = 65; c <= 90; c += 1) CHAR_CLASS[c] = C_IDENT_START | C_IDENT_PART;
+for (let c = 97; c <= 122; c += 1) CHAR_CLASS[c] = C_IDENT_START | C_IDENT_PART;
+CHAR_CLASS[95] = C_IDENT_START | C_IDENT_PART; // _
+CHAR_CLASS[36] = C_IDENT_START | C_IDENT_PART; // $
+CHAR_CLASS[92] = C_IDENT_START | C_IDENT_PART; // backslash (defined names)
+CHAR_CLASS[46] = C_IDENT_PART; // .
+for (const c of [9, 10, 13, 32]) CHAR_CLASS[c] = C_WS;
+
+const UNICODE_IDENT_START = /\p{L}/u;
+const UNICODE_IDENT_PART = /[\p{L}\p{Mn}\p{Mc}\p{Nd}\p{Pc}]/u;
+
+function isIdentStart(code: number, ch: string): boolean {
+  if (code < 128) return ((CHAR_CLASS[code] ?? 0) & C_IDENT_START) !== 0;
+  return UNICODE_IDENT_START.test(ch);
 }
 
-const REF_START = /[A-Za-z_$]/;
+function isIdentPart(code: number, ch: string): boolean {
+  if (code < 128) return ((CHAR_CLASS[code] ?? 0) & C_IDENT_PART) !== 0;
+  return UNICODE_IDENT_PART.test(ch);
+}
 
-function lex(src: string): Token[] {
-  const tokens: Token[] = [];
-  let i = 0;
-  const push = (kind: Token["kind"], text: string, pos: number, extra?: Partial<Token>): void => {
-    tokens.push({ kind, text, pos, ...extra });
-  };
-  while (i < src.length) {
-    const ch = src[i] ?? "";
-    if (ch === " " || ch === "\t" || ch === "\n" || ch === "\r") {
-      i += 1;
-      continue;
+// Token kinds as small integers for cheap dispatch.
+const T_NUMBER = 0;
+const T_STRING = 1;
+const T_IDENT = 2;
+const T_SHEETREF = 3;
+const T_OP = 4;
+const T_LPAREN = 5;
+const T_RPAREN = 6;
+const T_COMMA = 7;
+const T_COLON = 8;
+const T_LBRACE = 9;
+const T_RBRACE = 10;
+const T_SEMICOLON = 11;
+const T_PERCENT = 12;
+const T_EOF = 13;
+
+type TokenKind =
+  | typeof T_NUMBER
+  | typeof T_STRING
+  | typeof T_IDENT
+  | typeof T_SHEETREF
+  | typeof T_OP
+  | typeof T_LPAREN
+  | typeof T_RPAREN
+  | typeof T_COMMA
+  | typeof T_COLON
+  | typeof T_LBRACE
+  | typeof T_RBRACE
+  | typeof T_SEMICOLON
+  | typeof T_PERCENT
+  | typeof T_EOF;
+
+interface Token {
+  kind: TokenKind;
+  text: string;
+  pos: number;
+  sheetId: number;
+}
+
+class Lexer {
+  private i = 0;
+  readonly token: Token = { kind: T_EOF, text: "", pos: 0, sheetId: -1 };
+
+  constructor(private readonly src: string) {}
+
+  private set(kind: TokenKind, text: string, pos: number, sheetId = -1): void {
+    this.token.kind = kind;
+    this.token.text = text;
+    this.token.pos = pos;
+    this.token.sheetId = sheetId;
+  }
+
+  next(): void {
+    const src = this.src;
+    const len = src.length;
+    let i = this.i;
+    while (i < len) {
+      const code = src.charCodeAt(i);
+      if (code < 128 && ((CHAR_CLASS[code] ?? 0) & C_WS) !== 0) i += 1;
+      else break;
+    }
+    if (i >= len) {
+      this.i = i;
+      this.set(T_EOF, "", len);
+      return;
     }
     const start = i;
+    const ch = src[i] ?? "";
+    const code = src.charCodeAt(i);
+
     if (ch === '"') {
-      i += 1;
-      let s = "";
-      while (i < src.length) {
-        if (src[i] === '"') {
-          if (src[i + 1] === '"') {
-            s += '"';
-            i += 2;
-          } else {
-            i += 1;
-            break;
-          }
-        } else {
-          s += src[i] ?? "";
-          i += 1;
-        }
-      }
-      push("string", s, start);
-      continue;
+      this.lexString(i);
+      return;
     }
     if (ch === "'") {
-      // Quoted sheet name: 'My Sheet'!A1
-      i += 1;
-      let s = "";
-      while (i < src.length) {
-        if (src[i] === "'") {
-          if (src[i + 1] === "'") {
-            s += "'";
-            i += 2;
-          } else {
-            i += 1;
-            break;
-          }
-        } else {
-          s += src[i] ?? "";
-          i += 1;
-        }
-      }
-      if (src[i] === "!") {
-        i += 1;
-        push("sheetRef", "", start, { sheet: s, sheetQuoted: true });
-      } else {
-        throw new FormulaParseError("expected ! after quoted sheet name", start);
-      }
-      continue;
+      this.lexQuotedSheet(i);
+      return;
     }
-    if (/[0-9]/.test(ch) || (ch === "." && /[0-9]/.test(src[i + 1] ?? ""))) {
-      let s = "";
-      let seenDot = false;
-      while (i < src.length && /[0-9.]/.test(src[i] ?? "")) {
-        if (src[i] === ".") {
-          if (seenDot) break;
-          seenDot = true;
-        }
-        s += src[i] ?? "";
-        i += 1;
-      }
-      if (src[i] === "e" || src[i] === "E") {
-        let j = i + 1;
-        if (src[j] === "+" || src[j] === "-") j += 1;
-        if (/[0-9]/.test(src[j] ?? "")) {
-          s += src[i] ?? "";
-          i += 1;
-          if (src[i] === "+" || src[i] === "-") {
-            s += src[i] ?? "";
-            i += 1;
-          }
-          while (i < src.length && /[0-9]/.test(src[i] ?? "")) {
-            s += src[i] ?? "";
-            i += 1;
-          }
-        }
-      }
-      push("number", s, start);
-      continue;
+    if (((CHAR_CLASS[code] ?? 0) & C_DIGIT) !== 0 || (ch === "." && this.isDigitAt(i + 1))) {
+      this.lexNumber(i);
+      return;
     }
     if (ch === "#") {
-      // Error literal such as #DIV/0! or #N/A
-      let s = "#";
       i += 1;
-      while (i < src.length && /[A-Za-z0-9/.!?]/.test(src[i] ?? "")) {
-        s += src[i] ?? "";
+      while (i < len) {
+        const c = src.charCodeAt(i);
+        const isErrChar =
+          (c >= 65 && c <= 90) ||
+          (c >= 97 && c <= 122) ||
+          (c >= 48 && c <= 57) ||
+          c === 47 ||
+          c === 46 ||
+          c === 33 ||
+          c === 63;
+        if (!isErrChar) break;
         i += 1;
       }
-      push("ident", s, start);
-      continue;
+      this.i = i;
+      this.set(T_IDENT, src.slice(start, i), start);
+      return;
     }
-    if (REF_START.test(ch)) {
-      let s = "";
-      while (i < src.length && /[A-Za-z0-9_.$]/.test(src[i] ?? "")) {
-        s += src[i] ?? "";
-        i += 1;
-      }
-      // R1C1 relative references contain bracketed offsets: R[-1]C[2].
-      while (src[i] === "[") {
-        const close = src.indexOf("]", i);
-        if (close < 0) break;
-        s += src.slice(i, close + 1);
-        i = close + 1;
-        while (i < src.length && /[A-Za-z0-9_.$]/.test(src[i] ?? "")) {
-          s += src[i] ?? "";
-          i += 1;
-        }
-      }
-      if (src[i] === "!") {
-        // Unquoted sheet name; may include trailing digits handled above.
-        i += 1;
-        push("sheetRef", "", start, { sheet: s });
-        continue;
-      }
-      // Whole-column / whole-row references: A:A, 1:1 handled in parser
-      // via ident/number + colon. Function names may contain dots.
-      push("ident", s, start);
-      continue;
+    if (isIdentStart(code, ch)) {
+      this.lexIdent(i);
+      return;
     }
     switch (ch) {
       case "(":
-        push("lparen", ch, start);
-        i += 1;
-        break;
+        this.i = i + 1;
+        this.set(T_LPAREN, ch, start);
+        return;
       case ")":
-        push("rparen", ch, start);
-        i += 1;
-        break;
+        this.i = i + 1;
+        this.set(T_RPAREN, ch, start);
+        return;
       case ",":
-        push("comma", ch, start);
-        i += 1;
-        break;
+        this.i = i + 1;
+        this.set(T_COMMA, ch, start);
+        return;
       case ";":
-        push("semicolon", ch, start);
-        i += 1;
-        break;
+        this.i = i + 1;
+        this.set(T_SEMICOLON, ch, start);
+        return;
       case ":":
-        push("colon", ch, start);
-        i += 1;
-        break;
+        this.i = i + 1;
+        this.set(T_COLON, ch, start);
+        return;
       case "{":
-        push("lbrace", ch, start);
-        i += 1;
-        break;
+        this.i = i + 1;
+        this.set(T_LBRACE, ch, start);
+        return;
       case "}":
-        push("rbrace", ch, start);
-        i += 1;
-        break;
+        this.i = i + 1;
+        this.set(T_RBRACE, ch, start);
+        return;
       case "%":
-        push("percent", ch, start);
-        i += 1;
-        break;
+        this.i = i + 1;
+        this.set(T_PERCENT, ch, start);
+        return;
       case "<":
         if (src[i + 1] === "=") {
-          push("op", "<=", start);
-          i += 2;
+          this.i = i + 2;
+          this.set(T_OP, "<=", start);
         } else if (src[i + 1] === ">") {
-          push("op", "<>", start);
-          i += 2;
+          this.i = i + 2;
+          this.set(T_OP, "<>", start);
         } else {
-          push("op", "<", start);
-          i += 1;
+          this.i = i + 1;
+          this.set(T_OP, "<", start);
         }
-        break;
+        return;
       case ">":
         if (src[i + 1] === "=") {
-          push("op", ">=", start);
-          i += 2;
+          this.i = i + 2;
+          this.set(T_OP, ">=", start);
         } else {
-          push("op", ">", start);
-          i += 1;
+          this.i = i + 1;
+          this.set(T_OP, ">", start);
         }
-        break;
+        return;
       case "+":
       case "-":
       case "*":
@@ -247,15 +237,127 @@ function lex(src: string): Token[] {
       case "^":
       case "&":
       case "=":
-        push("op", ch, start);
-        i += 1;
-        break;
+        this.i = i + 1;
+        this.set(T_OP, ch, start);
+        return;
       default:
         throw new FormulaParseError(`unexpected character ${JSON.stringify(ch)}`, start);
     }
   }
-  push("eof", "", src.length);
-  return tokens;
+
+  private isDigitAt(i: number): boolean {
+    if (i >= this.src.length) return false;
+    const code = this.src.charCodeAt(i);
+    return code >= 48 && code <= 57;
+  }
+
+  private lexString(start: number): void {
+    const src = this.src;
+    // Fast path: no doubled-quote escape.
+    const close = src.indexOf('"', start + 1);
+    if (close >= 0 && src[close + 1] !== '"') {
+      this.i = close + 1;
+      this.set(T_STRING, src.slice(start + 1, close), start);
+      return;
+    }
+    let i = start + 1;
+    let s = "";
+    while (i < src.length) {
+      if (src[i] === '"') {
+        if (src[i + 1] === '"') {
+          s += '"';
+          i += 2;
+        } else {
+          i += 1;
+          break;
+        }
+      } else {
+        s += src[i] ?? "";
+        i += 1;
+      }
+    }
+    this.i = i;
+    this.set(T_STRING, s, start);
+  }
+
+  private lexQuotedSheet(start: number): void {
+    const src = this.src;
+    let i = start + 1;
+    let s = "";
+    for (;;) {
+      const close = src.indexOf("'", i);
+      if (close < 0) {
+        throw new FormulaParseError("unterminated quoted sheet name", start);
+      }
+      s += src.slice(i, close);
+      if (src[close + 1] === "'") {
+        s += "'";
+        i = close + 2;
+        continue;
+      }
+      i = close + 1;
+      break;
+    }
+    if (src[i] !== "!") {
+      throw new FormulaParseError("expected ! after quoted sheet name", start);
+    }
+    this.i = i + 1;
+    this.set(T_SHEETREF, "", start, sharedInterner.internSheet(s));
+  }
+
+  private lexNumber(start: number): void {
+    const src = this.src;
+    let i = start;
+    let seenDot = false;
+    while (i < src.length) {
+      const code = src.charCodeAt(i);
+      if (code >= 48 && code <= 57) {
+        i += 1;
+      } else if (code === 46 && !seenDot) {
+        seenDot = true;
+        i += 1;
+      } else break;
+    }
+    if (src[i] === "e" || src[i] === "E") {
+      let j = i + 1;
+      if (src[j] === "+" || src[j] === "-") j += 1;
+      if (this.isDigitAt(j)) {
+        i = j;
+        while (this.isDigitAt(i)) i += 1;
+      }
+    }
+    this.i = i;
+    this.set(T_NUMBER, src.slice(start, i), start);
+  }
+
+  private lexIdent(start: number): void {
+    const src = this.src;
+    let i = start;
+    while (i < src.length) {
+      const code = src.charCodeAt(i);
+      if (isIdentPart(code, src[i] ?? "")) i += 1;
+      else break;
+    }
+    // R1C1 relative references contain bracketed offsets: R[-1]C[2].
+    while (src[i] === "[") {
+      const close = src.indexOf("]", i);
+      if (close < 0) break;
+      i = close + 1;
+      while (i < src.length) {
+        const code = src.charCodeAt(i);
+        if (isIdentPart(code, src[i] ?? "")) i += 1;
+        else break;
+      }
+    }
+    const text = src.slice(start, i);
+    if (src[i] === "!") {
+      this.i = i + 1;
+      this.set(T_SHEETREF, "", start, sharedInterner.internSheet(text));
+      return;
+    }
+    this.i = i;
+    this.set(T_IDENT, text, start);
+  }
 }
 
 export interface ParseOptions {
@@ -264,114 +366,111 @@ export interface ParseOptions {
 }
 
 class Parser {
-  private readonly tokens: Token[];
-  private pos = 0;
+  private readonly lexer: Lexer;
   private readonly origin: CellCoord;
 
   constructor(src: string, options: ParseOptions) {
-    this.tokens = lex(src);
+    this.lexer = new Lexer(src);
     this.origin = options.origin ?? { row: row(1), col: col(1) };
+    this.lexer.next();
   }
 
-  private peek(): Token {
-    return this.tokens[this.pos] ?? { kind: "eof", text: "", pos: 0 };
+  private get tok(): Token {
+    return this.lexer.token;
   }
 
-  private next(): Token {
-    const t = this.peek();
-    this.pos += 1;
-    return t;
+  private kind(): TokenKind {
+    return this.lexer.token.kind;
   }
 
-  private expect(kind: Token["kind"]): Token {
-    const t = this.next();
-    if (t.kind !== kind) {
+  private advance(): void {
+    this.lexer.next();
+  }
+
+  private expect(kind: TokenKind): void {
+    if (this.tok.kind !== kind) {
       throw new FormulaParseError(
-        `expected ${kind}, got ${t.kind} ${JSON.stringify(t.text)}`,
-        t.pos,
+        `expected token ${kind}, got ${this.tok.kind} ${JSON.stringify(this.tok.text)}`,
+        this.tok.pos,
       );
     }
-    return t;
+    this.advance();
   }
 
   parse(): Node {
     const node = this.parseComparison();
-    const t = this.peek();
-    if (t.kind !== "eof") {
-      throw new FormulaParseError(`unexpected trailing input ${JSON.stringify(t.text)}`, t.pos);
+    if (this.tok.kind !== T_EOF) {
+      throw new FormulaParseError(
+        `unexpected trailing input ${JSON.stringify(this.tok.text)}`,
+        this.tok.pos,
+      );
     }
     return node;
   }
 
   private parseComparison(): Node {
     let left = this.parseConcat();
-    for (;;) {
-      const t = this.peek();
-      if (t.kind === "op" && ["=", "<>", "<", "<=", ">", ">="].includes(t.text)) {
-        this.next();
-        const right = this.parseConcat();
-        left = { type: "binary", op: t.text as BinaryOp, left, right };
-      } else return left;
+    while (this.tok.kind === T_OP) {
+      const op = this.tok.text;
+      if (op !== "=" && op !== "<>" && op !== "<" && op !== "<=" && op !== ">" && op !== ">=")
+        break;
+      this.advance();
+      const right = this.parseConcat();
+      left = { type: "binary", op: op as BinaryOp, left, right };
     }
+    return left;
   }
 
   private parseConcat(): Node {
     let left = this.parseAddSub();
-    for (;;) {
-      const t = this.peek();
-      if (t.kind === "op" && t.text === "&") {
-        this.next();
-        const right = this.parseAddSub();
-        left = { type: "binary", op: "&", left, right };
-      } else return left;
+    while (this.tok.kind === T_OP && this.tok.text === "&") {
+      this.advance();
+      const right = this.parseAddSub();
+      left = { type: "binary", op: "&", left, right };
     }
+    return left;
   }
 
   private parseAddSub(): Node {
     let left = this.parseMulDiv();
-    for (;;) {
-      const t = this.peek();
-      if (t.kind === "op" && (t.text === "+" || t.text === "-")) {
-        this.next();
-        const right = this.parseMulDiv();
-        left = { type: "binary", op: t.text as BinaryOp, left, right };
-      } else return left;
+    while (this.tok.kind === T_OP && (this.tok.text === "+" || this.tok.text === "-")) {
+      const op = this.tok.text as BinaryOp;
+      this.advance();
+      const right = this.parseMulDiv();
+      left = { type: "binary", op, left, right };
     }
+    return left;
   }
 
   private parseMulDiv(): Node {
     let left = this.parsePower();
-    for (;;) {
-      const t = this.peek();
-      if (t.kind === "op" && (t.text === "*" || t.text === "/")) {
-        this.next();
-        const right = this.parsePower();
-        left = { type: "binary", op: t.text as BinaryOp, left, right };
-      } else return left;
+    while (this.tok.kind === T_OP && (this.tok.text === "*" || this.tok.text === "/")) {
+      const op = this.tok.text as BinaryOp;
+      this.advance();
+      const right = this.parsePower();
+      left = { type: "binary", op, left, right };
     }
+    return left;
   }
 
   private parsePower(): Node {
     // Excel ^ is left-associative and unary minus binds tighter.
     let left = this.parseUnary();
-    for (;;) {
-      const t = this.peek();
-      if (t.kind === "op" && t.text === "^") {
-        this.next();
-        const right = this.parseUnary();
-        left = { type: "binary", op: "^", left, right };
-      } else return left;
+    while (this.tok.kind === T_OP && this.tok.text === "^") {
+      this.advance();
+      const right = this.parseUnary();
+      left = { type: "binary", op: "^", left, right };
     }
+    return left;
   }
 
   private parseUnary(): Node {
-    const t = this.peek();
-    if (t.kind === "op" && t.text === "-") {
-      this.next();
+    if (this.tok.kind === T_OP && this.tok.text === "-") {
+      this.advance();
       return { type: "unary", op: "-", operand: this.parseUnary() };
     }
-    if (t.kind === "op" && t.text === "+") {
-      this.next();
+    if (this.tok.kind === T_OP && this.tok.text === "+") {
+      this.advance();
       return { type: "unary", op: "+", operand: this.parseUnary() };
     }
     return this.parsePostfix();
@@ -379,43 +478,49 @@ class Parser {
 
   private parsePostfix(): Node {
     let node = this.parsePrimary();
-    for (;;) {
-      const t = this.peek();
-      if (t.kind === "percent") {
-        this.next();
-        node = { type: "unary", op: "%", operand: node };
-      } else return node;
+    while (this.tok.kind === T_PERCENT) {
+      this.advance();
+      node = { type: "unary", op: "%", operand: node };
     }
+    return node;
   }
 
   private parsePrimary(): Node {
-    const t = this.next();
-    switch (t.kind) {
-      case "number":
-        return this.maybeRange({ type: "literal", value: num(Number(t.text)) }, undefined, t);
-      case "string":
-        return { type: "literal", value: str(t.text) };
-      case "lparen": {
+    const kind = this.tok.kind;
+    const text = this.tok.text;
+    const pos = this.tok.pos;
+    const sheetId = this.tok.sheetId;
+    switch (kind) {
+      case T_NUMBER:
+        this.advance();
+        return this.maybeRange({ type: "literal", value: num(Number(text)) }, -1, text);
+      case T_STRING:
+        this.advance();
+        return { type: "literal", value: str(text) };
+      case T_LPAREN: {
+        this.advance();
         const inner = this.parseComparison();
-        this.expect("rparen");
+        this.expect(T_RPAREN);
         return inner;
       }
-      case "lbrace":
+      case T_LBRACE:
+        this.advance();
         return this.parseArrayConstant();
-      case "sheetRef":
-        return this.parseReferenceRest(t.sheet);
-      case "ident":
-        return this.parseIdent(t);
-      case "op":
-      case "rparen":
-      case "comma":
-      case "colon":
-      case "rbrace":
-      case "semicolon":
-      case "percent":
-      case "ref":
-      case "eof":
-        throw new FormulaParseError(`unexpected token ${JSON.stringify(t.text)}`, t.pos);
+      case T_SHEETREF:
+        this.advance();
+        return this.parseReferenceRest(sheetId);
+      case T_IDENT:
+        this.advance();
+        return this.parseIdent(text);
+      case T_OP:
+      case T_RPAREN:
+      case T_COMMA:
+      case T_COLON:
+      case T_RBRACE:
+      case T_SEMICOLON:
+      case T_PERCENT:
+      case T_EOF:
+        throw new FormulaParseError(`unexpected token ${JSON.stringify(text)}`, pos);
     }
   }
 
@@ -423,20 +528,19 @@ class Parser {
     const rows: Node[][] = [];
     let current: Node[] = [];
     for (;;) {
-      const t = this.peek();
-      if (t.kind === "rbrace") {
-        this.next();
+      if (this.tok.kind === T_RBRACE) {
+        this.advance();
         rows.push(current);
         break;
       }
-      if (t.kind === "semicolon") {
-        this.next();
+      if (this.tok.kind === T_SEMICOLON) {
+        this.advance();
         rows.push(current);
         current = [];
         continue;
       }
-      if (t.kind === "comma") {
-        this.next();
+      if (this.tok.kind === T_COMMA) {
+        this.advance();
         continue;
       }
       current.push(this.parseArrayElement());
@@ -445,96 +549,102 @@ class Parser {
   }
 
   private parseArrayElement(): Node {
-    const t = this.peek();
-    if (t.kind === "op" && t.text === "-") {
-      this.next();
-      const el = this.parseArrayElement();
-      return { type: "unary", op: "-", operand: el };
+    if (this.tok.kind === T_OP && this.tok.text === "-") {
+      this.advance();
+      return { type: "unary", op: "-", operand: this.parseArrayElement() };
     }
-    const tok = this.next();
-    if (tok.kind === "number") return { type: "literal", value: num(Number(tok.text)) };
-    if (tok.kind === "string") return { type: "literal", value: str(tok.text) };
-    if (tok.kind === "ident") {
-      const up = tok.text.toUpperCase();
+    const kind = this.tok.kind;
+    const text = this.tok.text;
+    const pos = this.tok.pos;
+    this.advance();
+    if (kind === T_NUMBER) return { type: "literal", value: num(Number(text)) };
+    if (kind === T_STRING) return { type: "literal", value: str(text) };
+    if (kind === T_IDENT) {
+      const up = text.toUpperCase();
       if (up === "TRUE") return { type: "literal", value: bool(true) };
       if (up === "FALSE") return { type: "literal", value: bool(false) };
-      const e = errorLiteral(tok.text);
+      const e = errorLiteral(text);
       if (e) return { type: "literal", value: e };
     }
-    throw new FormulaParseError("invalid array constant element", tok.pos);
+    throw new FormulaParseError("invalid array constant element", pos);
   }
 
-  private parseIdent(t: Token): Node {
-    const text = t.text;
-    const up = text.toUpperCase();
+  private parseIdent(text: string): Node {
     // Function call?
-    if (this.peek().kind === "lparen") {
-      this.next();
+    if (this.kind() === T_LPAREN) {
+      this.advance();
       const args: Node[] = [];
-      if (this.peek().kind !== "rparen") {
+      if (this.kind() !== T_RPAREN) {
         for (;;) {
-          if (this.peek().kind === "comma" || this.peek().kind === "rparen") {
+          if (this.kind() === T_COMMA || this.kind() === T_RPAREN) {
             args.push({ type: "missing" });
           } else {
             args.push(this.parseComparison());
           }
-          if (this.peek().kind === "comma") {
-            this.next();
+          if (this.kind() === T_COMMA) {
+            this.advance();
             continue;
           }
           break;
         }
       }
-      this.expect("rparen");
-      return {
-        type: "call",
-        name: up.replace(/^_XLFN\._XLWS\./, "").replace(/^_XLFN\./, ""),
-        args,
-      };
+      this.expect(T_RPAREN);
+      const canonical = text
+        .toUpperCase()
+        .replace(/^_XLFN\._XLWS\./, "")
+        .replace(/^_XLFN\./, "");
+      const nameId = sharedInterner.internFunction(canonical);
+      return { type: "call", name: sharedInterner.functionName(nameId), nameId, args };
     }
+    const up = text.toUpperCase();
     if (up === "TRUE") return { type: "literal", value: bool(true) };
     if (up === "FALSE") return { type: "literal", value: bool(false) };
     const e = errorLiteral(text);
     if (e) return { type: "literal", value: e };
-    // Reference forms.
-    const ref = this.tryReference(text, undefined);
+    const ref = this.tryReference(text, -1);
     if (ref) return ref;
-    // Whole column reference start: A:A
-    if (/^\$?[A-Za-z]{1,3}$/.test(text) && this.peek().kind === "colon") {
-      return this.parseWholeColumn(text, undefined);
+    if (/^\$?[A-Za-z]{1,3}$/.test(text) && this.kind() === T_COLON) {
+      return this.parseWholeColumn(text, -1);
     }
     return { type: "name", name: text };
   }
 
-  private parseReferenceRest(sheet: string | undefined): Node {
-    const t = this.next();
-    if (t.kind === "number") {
-      // Whole-row reference after sheet: Sheet1!1:1
-      return this.maybeRange({ type: "literal", value: num(Number(t.text)) }, sheet, t);
+  private parseReferenceRest(sheetId: number): Node {
+    const kind = this.tok.kind;
+    const text = this.tok.text;
+    const pos = this.tok.pos;
+    this.advance();
+    if (kind === T_NUMBER) {
+      return this.maybeRange({ type: "literal", value: num(Number(text)) }, sheetId, text);
     }
-    if (t.kind !== "ident") {
-      throw new FormulaParseError("expected reference after sheet name", t.pos);
+    if (kind !== T_IDENT) {
+      throw new FormulaParseError("expected reference after sheet name", pos);
     }
-    const ref = this.tryReference(t.text, sheet);
+    const ref = this.tryReference(text, sheetId);
     if (ref) return ref;
-    if (/^\$?[A-Za-z]{1,3}$/.test(t.text) && this.peek().kind === "colon") {
-      return this.parseWholeColumn(t.text, sheet);
+    if (/^\$?[A-Za-z]{1,3}$/.test(text) && this.tok.kind === T_COLON) {
+      return this.parseWholeColumn(text, sheetId);
     }
-    // Sheet-scoped name.
-    return { type: "name", name: sheet ? `${sheet}!${t.text}` : t.text };
+    const sheet = sharedInterner.sheetName(sheetId);
+    return { type: "name", name: `${sheet}!${text}` };
   }
 
-  private tryReference(text: string, sheet: string | undefined): Node | undefined {
+  private sheetNameOf(sheetId: number): string | undefined {
+    return sheetId >= 0 ? sharedInterner.sheetName(sheetId) : undefined;
+  }
+
+  private tryReference(text: string, sheetId: number): Node | undefined {
     let coord: CellCoord | undefined;
     const a1 = parseA1(text);
     if (a1) coord = a1.coord;
     else if (isR1C1(text)) coord = parseR1C1(text, this.origin);
     if (!coord) return undefined;
-    if (this.peek().kind === "colon") {
-      this.next();
-      const end = this.parseRangeEnd(sheet);
+    if (this.tok.kind === T_COLON) {
+      this.advance();
+      const end = this.parseRangeEnd(sheetId);
       const range = normalizeRange({
-        sheet: end.sheet ?? sheet,
+        sheet: this.sheetNameOf(end.sheetId >= 0 ? end.sheetId : sheetId),
+        sheetId: end.sheetId >= 0 ? end.sheetId : sheetId >= 0 ? sheetId : undefined,
         startRow: coord.row,
         startCol: coord.col,
         endRow: end.coord.row,
@@ -542,44 +652,51 @@ class Parser {
       });
       return { type: "range", range };
     }
-    return { type: "reference", sheet, coord };
+    return {
+      type: "reference",
+      sheet: this.sheetNameOf(sheetId),
+      sheetId: sheetId >= 0 ? sheetId : undefined,
+      coord,
+    };
   }
 
-  private parseRangeEnd(sheet: string | undefined): {
-    coord: CellCoord;
-    sheet: string | undefined;
-  } {
-    let endSheet = sheet;
-    let t = this.next();
-    if (t.kind === "sheetRef") {
-      endSheet = t.sheet;
-      t = this.next();
+  private parseRangeEnd(sheetId: number): { coord: CellCoord; sheetId: number } {
+    let endSheetId = sheetId;
+    if (this.tok.kind === T_SHEETREF) {
+      endSheetId = this.tok.sheetId;
+      this.advance();
     }
-    if (t.kind === "number") {
-      // Row-only end (for 1:1 style ranges the start is also a number).
-      const r = Number(t.text);
-      return { coord: { row: row(r), col: col(MAX_COL) }, sheet: endSheet };
+    const kind = this.tok.kind;
+    const text = this.tok.text;
+    const pos = this.tok.pos;
+    this.advance();
+    if (kind === T_NUMBER) {
+      return { coord: { row: row(Number(text)), col: col(MAX_COL) }, sheetId: endSheetId };
     }
-    if (t.kind !== "ident") throw new FormulaParseError("expected range end", t.pos);
-    const a1 = parseA1(t.text);
-    if (a1) return { coord: a1.coord, sheet: endSheet };
-    if (isR1C1(t.text)) {
-      const c = parseR1C1(t.text, this.origin);
-      if (c) return { coord: c, sheet: endSheet };
+    if (kind !== T_IDENT) throw new FormulaParseError("expected range end", pos);
+    const a1 = parseA1(text);
+    if (a1) return { coord: a1.coord, sheetId: endSheetId };
+    if (isR1C1(text)) {
+      const c = parseR1C1(text, this.origin);
+      if (c) return { coord: c, sheetId: endSheetId };
     }
-    if (/^\$?[A-Za-z]{1,3}$/.test(t.text)) {
-      const c = lettersToCol(t.text.replace("$", ""));
-      return { coord: { row: row(MAX_ROW), col: col(c) }, sheet: endSheet };
+    if (/^\$?[A-Za-z]{1,3}$/.test(text)) {
+      return {
+        coord: { row: row(MAX_ROW), col: col(lettersToCol(text.replace("$", ""))) },
+        sheetId: endSheetId,
+      };
     }
-    throw new FormulaParseError(`invalid range end ${JSON.stringify(t.text)}`, t.pos);
+    throw new FormulaParseError(`invalid range end ${JSON.stringify(text)}`, pos);
   }
 
-  private parseWholeColumn(text: string, sheet: string | undefined): Node {
+  private parseWholeColumn(text: string, sheetId: number): Node {
     const startCol = lettersToCol(text.replace("$", ""));
-    this.expect("colon");
-    const end = this.parseRangeEnd(sheet);
+    this.expect(T_COLON);
+    const end = this.parseRangeEnd(sheetId);
+    const effectiveSheetId = end.sheetId >= 0 ? end.sheetId : sheetId;
     const range: RangeCoord = normalizeRange({
-      sheet: end.sheet ?? sheet,
+      sheet: this.sheetNameOf(effectiveSheetId),
+      sheetId: effectiveSheetId >= 0 ? effectiveSheetId : undefined,
       startRow: row(1),
       startCol: col(startCol),
       endRow: row(MAX_ROW),
@@ -588,15 +705,15 @@ class Parser {
     return { type: "range", range };
   }
 
-  private maybeRange(node: Node, sheet: string | undefined, t: Token): Node {
-    if (this.peek().kind === "colon") {
-      // Whole-row range 1:1
-      this.next();
-      const startRowNum = Number(t.text);
-      const end = this.parseRangeEnd(sheet);
+  private maybeRange(node: Node, sheetId: number, text: string): Node {
+    if (this.tok.kind === T_COLON) {
+      this.advance();
+      const end = this.parseRangeEnd(sheetId);
+      const effectiveSheetId = end.sheetId >= 0 ? end.sheetId : sheetId;
       const range = normalizeRange({
-        sheet: end.sheet ?? sheet,
-        startRow: row(startRowNum),
+        sheet: this.sheetNameOf(effectiveSheetId),
+        sheetId: effectiveSheetId >= 0 ? effectiveSheetId : undefined,
+        startRow: row(Number(text)),
         startCol: col(1),
         endRow: end.coord.row,
         endCol: col(MAX_COL),
@@ -629,7 +746,8 @@ function errorLiteral(text: string): CellValue | undefined {
 }
 
 /**
- * Parse a formula body (without the leading "=").
+ * Parse a formula body (without the leading "="). Error positions are
+ * UTF-16 code-unit offsets into the formula string.
  *
  * @example
  * ```ts

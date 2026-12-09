@@ -29,6 +29,7 @@ export interface CellCoord {
 
 export interface RangeCoord {
   readonly sheet: string | undefined;
+  readonly sheetId?: number | undefined;
   readonly startRow: RowIndex;
   readonly startCol: ColIndex;
   readonly endRow: RowIndex;

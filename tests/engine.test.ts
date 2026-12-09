@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 import { describe, expect, it } from "vitest";
-import { Workbook, type CellValue } from "../src/index.js";
+import { Workbook, type CellValue } from "calcforge";
 
 function evalFormula(formula: string, setup?: (wb: Workbook) => void): CellValue {
   const wb = new Workbook();
@@ -210,7 +210,7 @@ describe("Excel semantics", () => {
     expect(numValue(wb.evaluateFormula('XLOOKUP("z",A1:A2,B1:B2,-1)'))).toBe(-1);
   });
   it("custom functions register through the typed registry", async () => {
-    const { defineFunction, defaultRegistry, num } = await import("../src/index.js");
+    const { defineFunction, defaultRegistry, num } = await import("calcforge");
     const registry = defaultRegistry().register(
       defineFunction({
         name: "DOUBLE",

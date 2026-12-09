@@ -7,7 +7,7 @@
 // the cached values stored in the file.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { readXlsx, workbookFromXlsx } from "../src/index.js";
+import { readXlsx, workbookFromXlsx } from "calcforge";
 import { check, printWhenMain } from "./check.js";
 
 export function run(path = join(__dirname, "..", "tests", "corpus", "math.xlsx")): string[] {

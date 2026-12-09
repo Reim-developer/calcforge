@@ -184,7 +184,16 @@ export class Workbook implements WorkbookReader {
   }
 
   hasSheet(sheet: string): boolean {
-    return this.sheets.has(sheet);
+    return this.resolveSheetName(sheet) !== undefined;
+  }
+
+  resolveSheetName(sheet: string): string | undefined {
+    if (this.sheets.has(sheet)) return sheet;
+    const lower = sheet.toLowerCase();
+    for (const name of this.sheetOrder) {
+      if (name.toLowerCase() === lower) return name;
+    }
+    return undefined;
   }
 
   // --- defined names ------------------------------------------------------
@@ -333,7 +342,7 @@ export class Workbook implements WorkbookReader {
       if (found) return;
       switch (n.type) {
         case "call":
-          if (this.registry.isVolatile(n.name)) found = true;
+          if (this.registry.isVolatileId(n.nameId)) found = true;
           for (const a of n.args) walk(a);
           break;
         case "unary":

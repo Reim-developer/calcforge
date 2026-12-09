@@ -14,7 +14,7 @@
  * in src/functions/criteria.ts.
  */
 import { describe, expect, it } from "vitest";
-import { Workbook } from "../../src/index.js";
+import { Workbook } from "calcforge";
 
 describe("regression 002: numeric criteria do not match text", () => {
   it("COUNTIF >25 ignores text cells", () => {

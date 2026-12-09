@@ -15,7 +15,11 @@
     "skipLibCheck": true,
     "strict": true,
     "target": "ES2022",
-    "types": ["node", "vitest/globals"]
+    "types": ["node", "vitest/globals"],
+    "paths": {
+      "calcforge": ["./src/index.ts"]
+    },
+    "baseUrl": "."
   },
-  "include": ["src", "tests", "examples"]
+  "include": ["src/**/*.ts", "tests/**/*.ts", "examples/**/*.ts", "vitest.config.ts"]
 }

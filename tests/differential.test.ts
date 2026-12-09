@@ -16,7 +16,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { readXlsx, Workbook, type CellValue } from "../src/index.js";
+import { readXlsx, Workbook, type CellValue } from "calcforge";
 
 const CORPUS_DIR = join(__dirname, "corpus");
 

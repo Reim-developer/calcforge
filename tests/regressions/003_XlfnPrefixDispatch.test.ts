@@ -13,7 +13,7 @@
  * Fix: strip _xlfn. / _xlfn._xlws. prefixes in src/parser.ts.
  */
 import { describe, expect, it } from "vitest";
-import { Workbook } from "../../src/index.js";
+import { Workbook } from "calcforge";
 
 describe("regression 003: _xlfn. function prefixes dispatch", () => {
   it("_xlfn.TEXTJOIN evaluates", () => {

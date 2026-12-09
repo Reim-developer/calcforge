@@ -23,6 +23,8 @@ import {
 export interface WorkbookReader {
   getCellValue(sheet: string, row: number, col: number): CellValue;
   hasSheet(sheet: string): boolean;
+  /** Canonical sheet name for a case-insensitive lookup, if it exists. */
+  resolveSheetName(sheet: string): string | undefined;
   resolveName(name: string): EvalValue | undefined;
 }
 
@@ -60,7 +62,8 @@ export class Evaluator {
     | undefined {
     if (node.type === "reference") {
       return {
-        sheet: node.sheet ?? currentSheet,
+        sheet:
+          this.reader.resolveSheetName(node.sheet ?? currentSheet) ?? node.sheet ?? currentSheet,
         startRow: node.coord.row,
         startCol: node.coord.col,
         endRow: node.coord.row,
@@ -70,7 +73,7 @@ export class Evaluator {
     if (node.type === "range") {
       const r = normalizeRange(node.range);
       return {
-        sheet: r.sheet ?? currentSheet,
+        sheet: this.reader.resolveSheetName(r.sheet ?? currentSheet) ?? r.sheet ?? currentSheet,
         startRow: r.startRow,
         startCol: r.startCol,
         endRow: r.endRow,
@@ -108,13 +111,14 @@ export class Evaluator {
       case "missing":
         return EMPTY;
       case "reference": {
-        const sheet = node.sheet ?? ctx.sheet;
-        if (!this.reader.hasSheet(sheet)) return REF_ERR;
+        const wanted = node.sheet ?? ctx.sheet;
+        const sheet = this.reader.resolveSheetName(wanted);
+        if (sheet === undefined) return REF_ERR;
         return this.reader.getCellValue(sheet, node.coord.row, node.coord.col);
       }
       case "range": {
         const r: RangeCoord = normalizeRange(node.range);
-        const sheet = r.sheet ?? ctx.sheet;
+        const sheet = this.reader.resolveSheetName(r.sheet ?? ctx.sheet) ?? r.sheet ?? ctx.sheet;
         return this.readRange(sheet, r.startRow, r.startCol, r.endRow, r.endCol);
       }
       case "name": {
@@ -232,7 +236,7 @@ export class Evaluator {
         return applyBinary(leftEval, rightEval);
       }
       case "call": {
-        return this.registry.call(ctx, node.name, node.args);
+        return this.registry.callById(ctx, node.nameId, node.args);
       }
       default:
         return VALUE_ERR;

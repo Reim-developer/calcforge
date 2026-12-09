@@ -22,6 +22,7 @@
  */
 import { scalarize, toBoolean, toNumber, toText } from "../engine/coercion.js";
 import type { Node } from "../parser/ast.js";
+import { sharedInterner } from "../parser/interner.js";
 import {
   EMPTY,
   NAME_ERR,
@@ -256,9 +257,11 @@ function convertArg(ctx: EvalContext, node: Node, kind: ArgKind): unknown {
 
 export class FunctionRegistry {
   private readonly defs = new Map<string, FunctionDef>();
+  private readonly byId = new Map<number, FunctionDef>();
 
   register(def: FunctionDef): this {
     this.defs.set(def.name, def);
+    this.byId.set(sharedInterner.internFunction(def.name), def);
     return this;
   }
 
@@ -285,7 +288,18 @@ export class FunctionRegistry {
     return def.invoke(ctx, args);
   }
 
+  /** Dispatch by interned function-name id (the parser fast path). */
+  callById(ctx: EvalContext, nameId: number, args: readonly Node[]): CellValue {
+    const def = this.byId.get(nameId);
+    if (!def) return NAME_ERR;
+    return def.invoke(ctx, args);
+  }
+
   isVolatile(name: string): boolean {
     return this.get(name)?.volatile ?? false;
+  }
+
+  isVolatileId(nameId: number): boolean {
+    return this.byId.get(nameId)?.volatile ?? false;
   }
 }
