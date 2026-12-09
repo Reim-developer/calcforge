@@ -162,6 +162,17 @@ WORKBOOKS: dict[str, dict[str, dict[str, object]]] = {
             "A4": "='Prices'!A2*2", "A5": "=Missing!A1",
         },
     },
+    "refs3d": {
+        "Jan": {"A1": 10, "A2": 1, "B1": 100},
+        "Feb": {"A1": 20, "A2": 2, "B1": 200},
+        "Mar": {"A1": 30, "A2": 3, "B1": 300},
+        "Sheet1": {
+            "A1": "=SUM(Jan:Mar!A1)", "A2": "=SUM(Jan:Mar!A1:A2)",
+            "A3": "=AVERAGE(Jan:Mar!A1)", "A4": "=SUM(Mar:Jan!B1)",
+            "A5": "=COUNT(Jan:Mar!A1:B2)", "A6": "=SUM(Jan:Mar!A:A)",
+            "A7": "=MAX(Jan:Mar!A1:A2)", "A8": "=SUM(Jan:Mar!1:1)",
+        },
+    },
     "cycles": {
         "Sheet1": {
             "A1": "=A2+1", "A2": "=A1+1", "B1": "=B1", "C1": 5, "C2": "=C1*2",

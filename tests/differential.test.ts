@@ -140,6 +140,16 @@ const KNOWN_DIVERGENCES: Record<string, Divergence> = {
     classification: "oracle: LibreOffice needs CSE for INDEX(...,0,2); Excel spills the column",
     expected: '"x"',
   },
+  // LibreOffice does not parse whole-column or whole-row 3D references
+  // (it stores #NAME?); Excel evaluates them across the span.
+  "refs3d:Sheet1!A6": {
+    classification: "oracle: LibreOffice cannot parse Jan:Mar!A:A; Excel sums the span",
+    expected: "66",
+  },
+  "refs3d:Sheet1!A8": {
+    classification: "oracle: LibreOffice cannot parse Jan:Mar!1:1; Excel sums the span",
+    expected: "660",
+  },
 };
 
 function valuesMatch(actual: CellValue, expected: CellValue): boolean {
