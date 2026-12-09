@@ -3,9 +3,9 @@
  * Copyright 2026 Scheherazade
  * SPDX-License-Identifier: Apache-2.0
  */
-import { scalarize } from "../engine/coercion.js";
-import { bool, EMPTY, num, type CellValue } from "../engine/types.js";
-import { defineFunction, defineLazyFunction, type FunctionDef } from "./registry.js";
+import { scalarize } from "../engine/coercion";
+import { bool, EMPTY, num, type CellValue } from "../engine/types";
+import { defineFunction, defineLazyFunction, type FunctionDef } from "./registry";
 
 function evalScalar(
   ctx: Parameters<Parameters<typeof defineLazyFunction>[0]["impl"]>[0],

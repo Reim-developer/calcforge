@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 import { bench, describe } from "vitest";
-import { parseFormula } from "../../src/parser/parser.js";
+import { parseFormula } from "../../src/parser/parser";
 import { Workbook } from "calcforge";
 
 const longFormula =

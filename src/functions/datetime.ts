@@ -13,9 +13,9 @@ import {
   serialToYmd,
   serialWeekday,
   ymdToSerial,
-} from "../engine/dates.js";
-import { num, NUM_ERR, VALUE_ERR } from "../engine/types.js";
-import { defineFunction, type FunctionDef } from "./registry.js";
+} from "../engine/dates";
+import { num, NUM_ERR, VALUE_ERR } from "../engine/types";
+import { defineFunction, type FunctionDef } from "./registry";
 
 function addMonths(serial: number, months: number): number {
   const ymd = serialToYmd(serial);

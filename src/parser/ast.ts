@@ -3,9 +3,9 @@
  * Copyright 2026 Scheherazade
  * SPDX-License-Identifier: Apache-2.0
  */
-import type { CellCoord, RangeCoord } from "./address.js";
-import { sharedInterner } from "./interner.js";
-import type { CellValue } from "../engine/types.js";
+import type { CellCoord, RangeCoord } from "./address";
+import { sharedInterner } from "./interner";
+import type { CellValue } from "../engine/types";
 
 export type BinaryOp = "+" | "-" | "*" | "/" | "^" | "&" | "=" | "<>" | "<" | "<=" | ">" | ">=";
 

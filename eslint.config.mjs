@@ -73,11 +73,11 @@ export default tseslint.config(
       "@typescript-eslint/explicit-module-boundary-types": "error",
       "@typescript-eslint/no-non-null-assertion": "error",
       // Import convention: relative imports within src. The @/ alias is
-      // banned because tsc does not rewrite tsconfig paths in emitted
-      // JS or .d.ts, so @/ specifiers would leak into the published
-      // package and break consumers. Deep relative imports beyond
-      // ../../ are banned; use Node subpath imports (#...) from the
-      // package.json "imports" field instead, which survive emit.
+      // banned so that imports resolve identically in source, tests,
+      // and the published package, with no alias configuration for
+      // consumers or tooling to replicate. Deep relative imports
+      // beyond ../../ are banned; use Node subpath imports (#...) from
+      // the package.json "imports" field instead.
       "no-restricted-imports": [
         "error",
         {
@@ -85,7 +85,7 @@ export default tseslint.config(
             {
               group: ["@/*", "@/"],
               message:
-                "Do not use the @/ alias: tsc does not rewrite tsconfig paths in emitted output. Use relative imports.",
+                "Do not use the @/ alias: imports must resolve identically in source, tests, and the published package. Use relative imports.",
             },
             {
               group: ["../../../*"],

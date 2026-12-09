@@ -18,9 +18,10 @@ const root = join(__dirname, "..");
 
 describe("package smoke (built artifact via exports map)", () => {
   it("dist exists (run npm run build first)", () => {
-    expect(existsSync(join(root, "dist", "esm", "index.js"))).toBe(true);
-    expect(existsSync(join(root, "dist", "cjs", "index.js"))).toBe(true);
-    expect(existsSync(join(root, "dist", "esm", "index.d.ts"))).toBe(true);
+    expect(existsSync(join(root, "dist", "index.js"))).toBe(true);
+    expect(existsSync(join(root, "dist", "index.cjs"))).toBe(true);
+    expect(existsSync(join(root, "dist", "index.d.ts"))).toBe(true);
+    expect(existsSync(join(root, "dist", "index.d.cts"))).toBe(true);
   });
 
   it("CommonJS require('calcforge') evaluates a formula", () => {

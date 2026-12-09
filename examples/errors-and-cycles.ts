@@ -5,7 +5,7 @@
  */
 // Example: errors are values; cycles produce #CYCLE! and never hang.
 import { Workbook } from "calcforge";
-import { check, printWhenMain } from "./check.js";
+import { check, printWhenMain } from "./check";
 
 export function run(): string[] {
   const wb = new Workbook();

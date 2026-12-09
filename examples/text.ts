@@ -5,7 +5,7 @@
  */
 // Example: text functions and number formatting with TEXT.
 import { Workbook } from "calcforge";
-import { check, printWhenMain } from "./check.js";
+import { check, printWhenMain } from "./check";
 
 export function run(): string[] {
   const wb = new Workbook();

@@ -9,13 +9,13 @@
  * broken example fails CI like any test.
  */
 import { describe, expect, it } from "vitest";
-import { run as basic } from "../examples/basic.js";
-import { run as dates } from "../examples/dates.js";
-import { run as errorsAndCycles } from "../examples/errors-and-cycles.js";
-import { run as lookup } from "../examples/lookup-and-custom-functions.js";
-import { run as statistics } from "../examples/statistics.js";
-import { run as text } from "../examples/text.js";
-import { run as xlsx } from "../examples/xlsx.js";
+import { run as basic } from "../examples/basic";
+import { run as dates } from "../examples/dates";
+import { run as errorsAndCycles } from "../examples/errors-and-cycles";
+import { run as lookup } from "../examples/lookup-and-custom-functions";
+import { run as statistics } from "../examples/statistics";
+import { run as text } from "../examples/text";
+import { run as xlsx } from "../examples/xlsx";
 
 describe("examples", () => {
   it("basic", () => {

@@ -12,7 +12,7 @@
  * - Comparison ordering: number < text < boolean (FALSE < TRUE); text
  *   comparison is case-insensitive; empty compares equal to 0 and to "".
  */
-import { parseDateTimeText } from "./dates.js";
+import { parseDateTimeText } from "./dates";
 import {
   assertNever,
   bool,
@@ -26,7 +26,7 @@ import {
   VALUE_ERR,
   type CellValue,
   type EvalValue,
-} from "./types.js";
+} from "./types";
 
 export function isError(v: CellValue): boolean {
   return v.kind === "error";

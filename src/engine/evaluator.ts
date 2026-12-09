@@ -3,8 +3,8 @@
  * Copyright 2026 Scheherazade
  * SPDX-License-Identifier: Apache-2.0
  */
-import { normalizeRange, type RangeCoord } from "../parser/address.js";
-import type { Node } from "../parser/ast.js";
+import { normalizeRange, type RangeCoord } from "../parser/address";
+import type { Node } from "../parser/ast";
 import {
   arithmetic,
   broadcastPick,
@@ -14,8 +14,8 @@ import {
   scalarize,
   toBoolean,
   toNumber,
-} from "./coercion.js";
-import type { EvalContext, FunctionRegistry } from "../functions/registry.js";
+} from "./coercion";
+import type { EvalContext, FunctionRegistry } from "../functions/registry";
 import {
   bool,
   CYCLE_ERR,
@@ -27,7 +27,7 @@ import {
   type CellValue,
   type EvalValue,
   type RangeValue,
-} from "./types.js";
+} from "./types";
 
 export interface WorkbookReader {
   getCellValue(sheet: string, row: number, col: number): CellValue;

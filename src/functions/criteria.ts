@@ -7,8 +7,8 @@
  * Excel criteria matching for COUNTIF/SUMIF family: comparison prefixes,
  * wildcards (* ? with ~ escapes), case-insensitive text, empty handling.
  */
-import { compareValues, parseNumberText } from "../engine/coercion.js";
-import { num, str, type CellValue } from "../engine/types.js";
+import { compareValues, parseNumberText } from "../engine/coercion";
+import { num, str, type CellValue } from "../engine/types";
 
 export type CriteriaPredicate = (value: CellValue) => boolean;
 

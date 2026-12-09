@@ -11,9 +11,9 @@
  * point) because the ZIP/inflate implementation is small, synchronous,
  * and dependency-free.
  */
-import { unzip } from "./zip.js";
-import { bool, EMPTY, err, num, str, type CellValue, type ErrorCode } from "../engine/types.js";
-import { Workbook, type WorkbookOptions } from "../engine/workbook.js";
+import { unzip } from "./zip";
+import { bool, EMPTY, err, num, str, type CellValue, type ErrorCode } from "../engine/types";
+import { Workbook, type WorkbookOptions } from "../engine/workbook";
 
 export interface XlsxCell {
   readonly sheet: string;

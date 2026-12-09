@@ -35,19 +35,19 @@ import {
   type CellAddress,
   type CellCoord,
   type RangeCoord,
-} from "../parser/address.js";
-import { collectPrecedents, type Node, type Precedents } from "../parser/ast.js";
-import { scalarize } from "./coercion.js";
-import { Evaluator, type WorkbookReader } from "./evaluator.js";
-import { datetimeFunctions } from "../functions/datetime.js";
-import { infoFunctions } from "../functions/info.js";
-import { logicalFunctions } from "../functions/logical.js";
-import { lookupFunctions } from "../functions/lookup.js";
-import { mathFunctions } from "../functions/math.js";
-import { FunctionRegistry } from "../functions/registry.js";
-import { statisticalFunctions } from "../functions/statistical.js";
-import { textFunctions } from "../functions/text.js";
-import { parseFormula } from "../parser/parser.js";
+} from "../parser/address";
+import { collectPrecedents, type Node, type Precedents } from "../parser/ast";
+import { scalarize } from "./coercion";
+import { Evaluator, type WorkbookReader } from "./evaluator";
+import { datetimeFunctions } from "../functions/datetime";
+import { infoFunctions } from "../functions/info";
+import { logicalFunctions } from "../functions/logical";
+import { lookupFunctions } from "../functions/lookup";
+import { mathFunctions } from "../functions/math";
+import { FunctionRegistry } from "../functions/registry";
+import { statisticalFunctions } from "../functions/statistical";
+import { textFunctions } from "../functions/text";
+import { parseFormula } from "../parser/parser";
 import {
   CYCLE_ERR,
   EMPTY,
@@ -60,7 +60,7 @@ import {
   type CellInput,
   type CellValue,
   type EvalValue,
-} from "./types.js";
+} from "./types";
 
 export interface WorkbookOptions {
   /** Recalculate volatile functions on every recalculation pass. Default true. */

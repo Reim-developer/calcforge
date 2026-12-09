@@ -1,4 +1,0 @@
-{
-  "compilerOptions": { "module": "CommonJS", "moduleResolution": "Node", "outDir": "dist/cjs" },
-  "extends": "./tsconfig.build.json"
-}

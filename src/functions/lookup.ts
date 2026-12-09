@@ -3,7 +3,7 @@
  * Copyright 2026 Scheherazade
  * SPDX-License-Identifier: Apache-2.0
  */
-import { compareValues, scalarize } from "../engine/coercion.js";
+import { compareValues, scalarize } from "../engine/coercion";
 import {
   EMPTY,
   NA_ERR,
@@ -13,9 +13,9 @@ import {
   VALUE_ERR,
   type CellValue,
   type RangeValue,
-} from "../engine/types.js";
-import { compileCriteria } from "./criteria.js";
-import { defineFunction, defineLazyFunction, type FunctionDef } from "./registry.js";
+} from "../engine/types";
+import { compileCriteria } from "./criteria";
+import { defineFunction, defineLazyFunction, type FunctionDef } from "./registry";
 
 function valuesEqualLoose(a: CellValue, b: CellValue): boolean {
   if (a.kind === "error" || b.kind === "error") return false;

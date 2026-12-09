@@ -6,7 +6,7 @@
 // Example: build a small sales model, recalculate after an input change,
 // and read typed results.
 import { Workbook } from "calcforge";
-import { check, printWhenMain } from "./check.js";
+import { check, printWhenMain } from "./check";
 
 export function run(): string[] {
   const wb = new Workbook();

@@ -6,7 +6,7 @@
 // Example: Excel 1900 date serials, including the fictitious
 // 1900-02-29, and date arithmetic.
 import { Workbook } from "calcforge";
-import { check, printWhenMain } from "./check.js";
+import { check, printWhenMain } from "./check";
 
 export function run(): string[] {
   const wb = new Workbook();

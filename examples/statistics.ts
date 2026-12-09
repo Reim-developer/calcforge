@@ -5,7 +5,7 @@
  */
 // Example: criteria-based aggregation and statistics.
 import { Workbook } from "calcforge";
-import { check, printWhenMain } from "./check.js";
+import { check, printWhenMain } from "./check";
 
 export function run(): string[] {
   const wb = new Workbook();

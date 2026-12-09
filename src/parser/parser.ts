@@ -29,10 +29,10 @@ import {
   row,
   type CellCoord,
   type RangeCoord,
-} from "./address.js";
-import type { BinaryOp, Node } from "./ast.js";
-import { sharedInterner } from "./interner.js";
-import { bool, err, num, str, type CellValue } from "../engine/types.js";
+} from "./address";
+import type { BinaryOp, Node } from "./ast";
+import { sharedInterner } from "./interner";
+import { bool, err, num, str, type CellValue } from "../engine/types";
 
 export class FormulaParseError extends Error {
   readonly position: number;

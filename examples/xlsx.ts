@@ -8,7 +8,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { readXlsx, workbookFromXlsx } from "calcforge";
-import { check, printWhenMain } from "./check.js";
+import { check, printWhenMain } from "./check";
 
 export function run(path = join(__dirname, "..", "tests", "corpus", "math.xlsx")): string[] {
   const data = new Uint8Array(readFileSync(path));

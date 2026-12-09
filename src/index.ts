@@ -19,9 +19,9 @@ export {
   type ColIndex,
   type RangeCoord,
   type RowIndex,
-} from "./parser/address.js";
-export type { BinaryOp, Node, Precedents } from "./parser/ast.js";
-export { collectPrecedents } from "./parser/ast.js";
+} from "./parser/address";
+export type { BinaryOp, Node, Precedents } from "./parser/ast";
+export { collectPrecedents } from "./parser/ast";
 export {
   compareValues,
   numberToText,
@@ -30,7 +30,7 @@ export {
   toBoolean,
   toNumber,
   toText,
-} from "./engine/coercion.js";
+} from "./engine/coercion";
 export {
   dateToSerial,
   parseDateText,
@@ -41,8 +41,8 @@ export {
   ymdToSerial,
   type Hms,
   type Ymd,
-} from "./engine/dates.js";
-export { Evaluator, type WorkbookReader } from "./engine/evaluator.js";
+} from "./engine/dates";
+export { Evaluator, type WorkbookReader } from "./engine/evaluator";
 export {
   defineFunction,
   defineLazyFunction,
@@ -54,9 +54,9 @@ export {
   type FunctionDef,
   type Impl,
   type SpecBase,
-} from "./functions/registry.js";
-export { parseFormula, FormulaParseError, type ParseOptions } from "./parser/parser.js";
-export { Interner, sharedInterner } from "./parser/interner.js";
+} from "./functions/registry";
+export { parseFormula, FormulaParseError, type ParseOptions } from "./parser/parser";
+export { Interner, sharedInterner } from "./parser/interner";
 export {
   assertNever,
   bool,
@@ -80,13 +80,13 @@ export {
   type ErrorCode,
   type EvalValue,
   type RangeValue,
-} from "./engine/types.js";
+} from "./engine/types";
 export {
   defaultRegistry,
   Sheet,
   Workbook,
   WorkbookBuilder,
   type WorkbookOptions,
-} from "./engine/workbook.js";
-export { readXlsx, workbookFromXlsx, type XlsxCell, type XlsxWorkbookData } from "./xlsx/xlsx.js";
-export { inflate, unzip, type ZipEntry } from "./xlsx/zip.js";
+} from "./engine/workbook";
+export { readXlsx, workbookFromXlsx, type XlsxCell, type XlsxWorkbookData } from "./xlsx/xlsx";
+export { inflate, unzip, type ZipEntry } from "./xlsx/zip";
