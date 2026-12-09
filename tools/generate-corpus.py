@@ -287,6 +287,50 @@ WORKBOOKS: dict[str, dict[str, dict[str, object]]] = {
             "L14": "=SUM(D1:D4)",
         }
     },
+    # Volatile reference functions. LibreOffice supports INDIRECT and
+    # OFFSET; volatile re-evaluation itself (clock, random) is covered
+    # by spec-derived cases in tests/differential.test.ts.
+    "volatile": {
+        "Data": {"B2": 42},
+        "Sheet1": {
+            "A1": 10, "A2": 20, "A3": 30, "B1": 1, "B2": 2, "B3": 3,
+            "C1": "A2",
+            "D1": "=INDIRECT(C1)",
+            "D2": '=SUM(INDIRECT("A1:A3"))',
+            "D3": '=INDIRECT("Data!B2")',
+            "D4": '=INDIRECT("nope")',
+            "D5": '=INDIRECT("R2C1",FALSE)',
+            "D6": '=INDIRECT("A2",FALSE)',
+            "D7": "=OFFSET(A1,1,0)",
+            "D8": "=SUM(OFFSET(A1,0,0,3))",
+            "D9": "=OFFSET(A1,-1,0)",
+            "D10": "=OFFSET(A1,0,0,0)",
+            "D11": "=ROWS(OFFSET(A1,0,0,3,2))",
+            "D12": '=SUM(OFFSET(INDIRECT("A1"),0,1,3,1))',
+            "D13": '=INDIRECT("A"&2)',
+            "D14": "=SUM(OFFSET(B3,-2,-1,2,2))",
+            "D15": '=INDIRECT("A"&ROW()-14)',
+        },
+    },
+    # Intersection (space) and union (comma in parentheses) reference
+    # operators, plus INDEX area selection over a union.
+    "refops": {
+        "Sheet1": {
+            "A1": 1, "A2": 2, "A3": 3, "B1": 4, "B2": 5, "B3": 6,
+            "C1": 7, "C2": 8, "C3": 9,
+            "D1": "=SUM(A1:B3 B2:B3)",
+            "D2": "=SUM(A1:A3 A3:C3)",
+            "D3": "=A1:A2 B1:B2",
+            "D4": "=SUM((A1:A3,C1:C3))",
+            "D5": "=COUNT((A1:A3,C1:C3))",
+            "D6": "=SUM((A1:B3 B2:B3,C1))",
+            "D7": "=INDEX((A1:A3,C1:C3),2,1,2)",
+            "D8": "=SUM(A1:C3 B2:C2)",
+            "D9": ("array", "D9:D10", "=A1:B3 B2:B3"),
+            "D11": "=SUM((A1:A3,B1:B3) A2:B2)",
+            "D12": "=AVERAGE((A1:A3,C1:C3))",
+        },
+    },
 }
 
 

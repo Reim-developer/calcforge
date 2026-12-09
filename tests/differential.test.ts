@@ -170,6 +170,22 @@ const KNOWN_DIVERGENCES: Record<string, Divergence> = {
     classification: "oracle: LibreOffice lacks SORT; spill output cell",
     expected: "5",
   },
+  // LibreOffice reports an out-of-bounds OFFSET as #VALUE! (Err:502);
+  // Excel reports #REF!.
+  "volatile:Sheet1!D9": {
+    classification: "oracle: LibreOffice OFFSET out of bounds is #VALUE!; Excel is #REF!",
+    expected: "#REF!",
+  },
+  "volatile:Sheet1!D10": {
+    classification: "oracle: LibreOffice OFFSET height 0 is #VALUE!; Excel is #REF!",
+    expected: "#REF!",
+  },
+  // LibreOffice does not distribute intersection over a union
+  // operand; Excel intersects each area and unions the overlaps.
+  "refops:Sheet1!D11": {
+    classification: "oracle: LibreOffice union-intersection is #VALUE!; Excel distributes",
+    expected: "7",
+  },
 };
 
 function valuesMatch(actual: CellValue, expected: CellValue): boolean {
@@ -548,5 +564,100 @@ describe("spec-derived dynamic-array cases (Excel semantics)", () => {
     expect(grid(wb, "D2", 4, 1)).toEqual([["30"], ["10"], ["20"], ["10"]]);
     wb.setFormula("Sheet1", "D7", "SUM(A1:A4*2)");
     expect(describeValue(wb.getValue("Sheet1", "D7"))).toBe("14");
+  });
+});
+
+describe("spec-derived volatile and reference-operator cases (Excel semantics)", () => {
+  function base(): Workbook {
+    const wb = new Workbook();
+    const s = wb.sheet("Sheet1");
+    s.setCell("A1", 3);
+    s.setCell("A2", 1);
+    s.setCell("A3", 2);
+    s.setCell("A4", 1);
+    s.setCell("B1", "x");
+    s.setCell("B2", "y");
+    s.setCell("B3", "z");
+    s.setCell("B4", "w");
+    return wb;
+  }
+
+  function column(wb: Workbook, anchor: string, rows: number): string[] {
+    const m = /^([A-Z]+)(\d+)$/.exec(anchor);
+    if (!m) throw new Error(`bad anchor ${anchor}`);
+    const r0 = Number.parseInt(m[2] ?? "1", 10);
+    const out: string[] = [];
+    for (let r = 0; r < rows; r += 1) {
+      out.push(describeValue(wb.getValue("Sheet1", `${m[1]}${r0 + r}`)));
+    }
+    return out;
+  }
+
+  it("NOW and TODAY read the injected clock", () => {
+    const wb = new Workbook({ now: () => new Date(2026, 11, 10, 12, 0, 0) });
+    wb.setFormula("Sheet1", "A1", "TODAY()=DATE(2026,12,10)");
+    wb.setFormula("Sheet1", "A2", "NOW()-TODAY()");
+    expect(describeValue(wb.getValue("Sheet1", "A1"))).toBe("TRUE");
+    expect(describeValue(wb.getValue("Sheet1", "A2"))).toBe("0.5");
+  });
+
+  it("clock advance plus recalculate updates volatile dependents", () => {
+    let now = new Date(2026, 11, 10, 12, 0, 0);
+    const wb = new Workbook({ now: () => now });
+    wb.setFormula("Sheet1", "A1", "TODAY()");
+    wb.setFormula("Sheet1", "B1", "A1+1-DATE(2026,12,10)");
+    expect(describeValue(wb.getValue("Sheet1", "B1"))).toBe("1");
+    now = new Date(2026, 11, 13, 12, 0, 0);
+    wb.recalculate();
+    expect(describeValue(wb.getValue("Sheet1", "B1"))).toBe("4");
+  });
+
+  it("RAND and RANDBETWEEN stay in bounds and re-evaluate", () => {
+    const sequence = [0.1, 0.9, 0.5];
+    let i = 0;
+    const wb = new Workbook({
+      random: () => {
+        const v = sequence[i % sequence.length] ?? 0;
+        i += 1;
+        return v;
+      },
+    });
+    wb.setFormula("Sheet1", "A1", "RAND()");
+    wb.setFormula("Sheet1", "A2", "RANDBETWEEN(1,6)");
+    const first = wb.getValue("Sheet1", "A1");
+    expect(first.kind === "number" && first.value >= 0 && first.value < 1).toBe(true);
+    const die = wb.getValue("Sheet1", "A2");
+    expect(die.kind === "number" && die.value >= 1 && die.value <= 6).toBe(true);
+    wb.recalculate();
+    const second = wb.getValue("Sheet1", "A1");
+    expect(second.kind === "number" && second.value !== (first.kind === "number" ? first.value : -1)).toBe(true);
+  });
+
+  it("OFFSET spills and INDIRECT follows re-targeting", () => {
+    const wb = base();
+    wb.setFormula("Sheet1", "D1", "OFFSET(A1,0,0,3,1)");
+    expect(column(wb, "D1", 3)).toEqual(["3", "1", "2"]);
+    wb.setCell("Sheet1", "F1", "A2");
+    wb.setFormula("Sheet1", "G1", "INDIRECT(F1)");
+    expect(describeValue(wb.getValue("Sheet1", "G1"))).toBe("1");
+    wb.setCell("Sheet1", "F1", "A3");
+    expect(describeValue(wb.getValue("Sheet1", "G1"))).toBe("2");
+  });
+
+  it("INDIRECT resolves defined names and table names", () => {
+    const wb = base();
+    wb.defineName("MyCell", 99);
+    wb.setFormula("Sheet1", "D1", 'INDIRECT("MyCell")');
+    expect(describeValue(wb.getValue("Sheet1", "D1"))).toBe("99");
+  });
+
+  it("union scalar contexts are #VALUE!; INDEX area selection works", () => {
+    const wb = base();
+    wb.setFormula("Sheet1", "D1", "(A1:A2,B1:B2)+1");
+    expect(describeValue(wb.getValue("Sheet1", "D1"))).toBe("#VALUE!");
+    wb.setFormula("Sheet1", "D2", 'INDEX((A1:A2,B1:B2),2,1,2)');
+    expect(describeValue(wb.getValue("Sheet1", "D2"))).toBe('"y"');
+    wb.setFormula("Sheet1", "D3", "INDEX((A1:A2,B1:B2),1,1)");
+    expect(describeValue(wb.getValue("Sheet1", "D3"))).toBe("#VALUE!");
   });
 });

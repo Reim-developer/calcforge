@@ -86,6 +86,8 @@ const T_RBRACE = 10;
 const T_SEMICOLON = 11;
 const T_PERCENT = 12;
 const T_EOF = 13;
+/** Union operator as written by LibreOffice XLSX export. */
+const T_TILDE = 14;
 
 type TokenKind =
   | typeof T_NUMBER
@@ -101,7 +103,8 @@ type TokenKind =
   | typeof T_RBRACE
   | typeof T_SEMICOLON
   | typeof T_PERCENT
-  | typeof T_EOF;
+  | typeof T_EOF
+  | typeof T_TILDE;
 
 interface Token {
   kind: TokenKind;
@@ -233,6 +236,10 @@ class Lexer {
       case "%":
         this.i = i + 1;
         this.set(T_PERCENT, ch, start);
+        return;
+      case "~":
+        this.i = i + 1;
+        this.set(T_TILDE, ch, start);
         return;
       case "<":
         if (src[i + 1] === "=") {
@@ -556,6 +563,20 @@ class Parser {
   private parseRefExpr(): Node {
     let node = this.applySpillPostfix(this.parsePrimary());
     for (;;) {
+      // LibreOffice writes the union operator as "~" in XLSX formulas.
+      if (this.tok.kind === T_TILDE && isRefLikeNode(node)) {
+        const pos = this.tok.pos;
+        this.advance();
+        const right = this.applySpillPostfix(this.parsePrimary());
+        if (!isRefLikeNode(right)) {
+          throw new FormulaParseError("union operand must be a reference", pos);
+        }
+        const parts: Node[] = node.type === "union" ? [...node.parts] : [node];
+        if (right.type === "union") parts.push(...right.parts);
+        else parts.push(right);
+        node = { type: "union", parts };
+        continue;
+      }
       if (!this.tok.wsBefore || !isRefLikeNode(node) || !this.canStartRefOperand()) break;
       const pos = this.tok.pos;
       const right = this.applySpillPostfix(this.parsePrimary());
