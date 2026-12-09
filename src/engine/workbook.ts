@@ -39,6 +39,7 @@ import {
 import { collectPrecedents, type Node, type Precedents } from "../parser/ast";
 import { scalarize } from "./coercion";
 import { Evaluator, type WorkbookReader } from "./evaluator";
+import { arrayFunctions } from "../functions/arrays";
 import { datetimeFunctions } from "../functions/datetime";
 import { infoFunctions } from "../functions/info";
 import { logicalFunctions } from "../functions/logical";
@@ -753,7 +754,8 @@ export function defaultRegistry(): FunctionRegistry {
     .registerAll(lookupFunctions)
     .registerAll(statisticalFunctions)
     .registerAll(datetimeFunctions)
-    .registerAll(infoFunctions);
+    .registerAll(infoFunctions)
+    .registerAll(arrayFunctions);
 }
 
 /** Typed workbook builder: sheet names are tracked at the type level. */

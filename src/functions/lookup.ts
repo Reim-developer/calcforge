@@ -3,7 +3,13 @@
  * Copyright 2026 Scheherazade
  * SPDX-License-Identifier: Apache-2.0
  */
-import { compareValues, scalarize } from "../engine/coercion";
+import {
+  broadcastPick,
+  broadcastShape,
+  compareValues,
+  scalarize,
+  toNumber,
+} from "../engine/coercion";
 import {
   EMPTY,
   NA_ERR,
@@ -12,6 +18,7 @@ import {
   REF_ERR,
   VALUE_ERR,
   type CellValue,
+  type EvalValue,
   type RangeValue,
 } from "../engine/types";
 import { compileCriteria } from "./criteria";
@@ -136,26 +143,108 @@ export const lookupFunctions: FunctionDef[] = [
       return rangeAt(range, row - 1, idx);
     },
   }),
-  defineFunction({
+  defineLazyFunction({
     name: "INDEX",
-    args: ["range", "number", "number"] as const,
     minArgs: 2,
-    impl: (_c, range, rowNum, colNum) => {
-      const r = Math.trunc(rowNum);
-      const c = Math.trunc(colNum);
-      if (range.rows === 1 && range.cols > 1 && c === 0) {
-        if (r < 1 || r > range.cols) return REF_ERR;
-        return rangeAt(range, 0, r - 1);
+    maxArgs: 3,
+    impl: (ctx, args) => {
+      const rangeNode = args[0];
+      const rowNode = args[1];
+      if (!rangeNode || !rowNode) return VALUE_ERR;
+      const rangeEval = ctx.evaluate(rangeNode);
+      if (rangeEval.kind === "error") return rangeEval;
+      const range: RangeValue =
+        rangeEval.kind === "range"
+          ? rangeEval
+          : {
+              kind: "range",
+              rows: 1,
+              cols: 1,
+              values: [rangeEval],
+              originRow: ctx.originRow,
+              originCol: ctx.originCol,
+              sheet: undefined,
+            };
+      const rowEval = ctx.evaluate(rowNode);
+      const colNode = args[2];
+      const colEval: EvalValue = colNode ? ctx.evaluate(colNode) : num(0);
+      const pickOne = (rowV: CellValue, colV: CellValue): CellValue => {
+        const rn = toNumber(rowV);
+        if (rn.kind !== "number") return rn;
+        const cn = toNumber(colV);
+        if (cn.kind !== "number") return cn;
+        const r = Math.trunc(rn.value);
+        const c = Math.trunc(cn.value);
+        if (range.rows === 1 && range.cols > 1 && c === 0) {
+          if (r < 1 || r > range.cols) return REF_ERR;
+          return rangeAt(range, 0, r - 1);
+        }
+        if (range.cols === 1 && range.rows > 1 && c === 0) {
+          if (r < 1 || r > range.rows) return REF_ERR;
+          return rangeAt(range, r - 1, 0);
+        }
+        if (r === 0 && c === 0) return VALUE_ERR;
+        if (r < 0 || c < 0 || r > range.rows || c > range.cols) return REF_ERR;
+        if (r === 0) return rangeAt(range, 0, c - 1);
+        if (c === 0) return rangeAt(range, r - 1, 0);
+        return rangeAt(range, r - 1, c - 1);
+      };
+      const isArr = (v: EvalValue): boolean => v.kind === "range" && v.rows * v.cols > 1;
+      if (isArr(rowEval) || isArr(colEval)) {
+        const { rows, cols } = broadcastShape([rowEval, colEval]);
+        const values: CellValue[] = [];
+        for (let r = 0; r < rows; r += 1) {
+          for (let c = 0; c < cols; c += 1) {
+            values.push(pickOne(broadcastPick(rowEval, r, c), broadcastPick(colEval, r, c)));
+          }
+        }
+        return {
+          kind: "range",
+          rows,
+          cols,
+          values,
+          originRow: ctx.originRow,
+          originCol: ctx.originCol,
+          sheet: undefined,
+        } satisfies RangeValue;
       }
-      if (range.cols === 1 && range.rows > 1 && c === 0) {
-        if (r < 1 || r > range.rows) return REF_ERR;
-        return rangeAt(range, r - 1, 0);
+      const rowV = scalarize(rowEval, ctx.originRow, ctx.originCol);
+      const colV = scalarize(colEval, ctx.originRow, ctx.originCol);
+      const rn = toNumber(rowV);
+      const cn = toNumber(colV);
+      // Whole-row / whole-column forms return an array that spills.
+      if (rn.kind === "number" && cn.kind === "number") {
+        const r = Math.trunc(rn.value);
+        const c = Math.trunc(cn.value);
+        const vectorForm =
+          (range.rows === 1 && range.cols > 1 && c === 0) ||
+          (range.cols === 1 && range.rows > 1 && c === 0);
+        if (!vectorForm) {
+          if (r === 0 && c >= 1 && c <= range.cols && range.rows > 1) {
+            return {
+              kind: "range",
+              rows: range.rows,
+              cols: 1,
+              values: range.values.filter((_v, i) => i % range.cols === c - 1),
+              originRow: ctx.originRow,
+              originCol: ctx.originCol,
+              sheet: undefined,
+            } satisfies RangeValue;
+          }
+          if (c === 0 && colNode !== undefined && r >= 1 && r <= range.rows && range.cols > 1) {
+            return {
+              kind: "range",
+              rows: 1,
+              cols: range.cols,
+              values: range.values.slice((r - 1) * range.cols, r * range.cols),
+              originRow: ctx.originRow,
+              originCol: ctx.originCol,
+              sheet: undefined,
+            } satisfies RangeValue;
+          }
+        }
       }
-      if (r === 0 && c === 0) return VALUE_ERR;
-      if (r < 0 || c < 0 || r > range.rows || c > range.cols) return REF_ERR;
-      if (r === 0) return rangeAt(range, 0, c - 1);
-      if (c === 0) return rangeAt(range, r - 1, 0);
-      return rangeAt(range, r - 1, c - 1);
+      return pickOne(rowV, colV);
     },
   }),
   defineLazyFunction({
