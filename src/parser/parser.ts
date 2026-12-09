@@ -665,6 +665,7 @@ class Parser {
       case T_RBRACE:
       case T_SEMICOLON:
       case T_PERCENT:
+      case T_TILDE:
       case T_EOF:
         throw new FormulaParseError(`unexpected token ${JSON.stringify(text)}`, pos);
     }

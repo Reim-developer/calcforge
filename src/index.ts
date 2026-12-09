@@ -20,17 +20,8 @@ export {
   type RangeCoord,
   type RowIndex,
 } from "@/parser/address";
-export type { BinaryOp, Node, Precedents, StructuredSpecifier } from "@/parser/ast";
+export type { BinaryOp, Node, Precedents, StructuredSpecifier, UnaryOp } from "@/parser/ast";
 export { collectPrecedents } from "@/parser/ast";
-export {
-  compareValues,
-  numberToText,
-  parseNumberText,
-  scalarize,
-  toBoolean,
-  toNumber,
-  toText,
-} from "@/engine/coercion";
 export {
   dateToSerial,
   parseDateText,
@@ -42,7 +33,7 @@ export {
   type Hms,
   type Ymd,
 } from "@/engine/dates";
-export { Evaluator, type WorkbookReader } from "@/engine/evaluator";
+export { Evaluator, type ResolvedRef, type WorkbookReader } from "@/engine/evaluator";
 export {
   defineArrayFunction,
   defineFunction,
@@ -57,31 +48,30 @@ export {
   type SpecBase,
 } from "@/functions/registry";
 export { parseFormula, FormulaParseError, type ParseOptions } from "@/parser/parser";
-export { Interner, sharedInterner } from "@/parser/interner";
 export {
-  assertNever,
   bool,
   CALC_ERR,
   CYCLE_ERR,
   DIV0,
   EMPTY,
   err,
+  ERROR_CODES,
+  isErrorCode,
   isRange,
   NA_ERR,
   NAME_ERR,
   num,
   NUM_ERR,
   NULL_ERR,
-  rangeAt,
   REF_ERR,
   SPILL_ERR,
   str,
-  toCellValue,
   VALUE_ERR,
   type CellInput,
   type CellValue,
   type ErrorCode,
   type EvalValue,
+  type RangeArea,
   type RangeValue,
 } from "@/engine/types";
 export {
@@ -106,6 +96,6 @@ export {
   type XlsxTable,
   type XlsxWorkbookData,
 } from "@/xlsx/xlsx";
-export { inflate, unzip, ZipError, type ZipEntry } from "@/xlsx/zip";
+export { ZipError } from "@/xlsx/zip";
 export { workbookToXlsx } from "@/xlsx/write";
 export type { SheetSnapshot, SnapshotCell, WorkbookSnapshot } from "@/engine/workbook";

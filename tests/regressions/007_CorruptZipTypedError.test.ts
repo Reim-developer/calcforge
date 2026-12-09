@@ -10,7 +10,8 @@
  * to callers of unzip, inflate, or readXlsx.
  */
 import { describe, expect, it } from "vitest";
-import { inflate, readXlsx, unzip, ZipError } from "calcforge";
+import { readXlsx, ZipError } from "calcforge";
+import { inflate, unzip } from "@/xlsx/zip";
 
 function expectZipError(fn: () => unknown): void {
   let caught: unknown;
