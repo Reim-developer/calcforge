@@ -14,8 +14,10 @@ import { run as dates } from "../examples/dates";
 import { run as dynamicArrays } from "../examples/dynamic-arrays";
 import { run as errorsAndCycles } from "../examples/errors-and-cycles";
 import { run as lookup } from "../examples/lookup-and-custom-functions";
+import { run as referenceOperators } from "../examples/reference-operators";
 import { run as statistics } from "../examples/statistics";
 import { run as text } from "../examples/text";
+import { run as volatile } from "../examples/volatile";
 import { run as xlsx } from "../examples/xlsx";
 
 describe("examples", () => {
@@ -56,5 +58,11 @@ describe("examples", () => {
       "Blocked spill: #SPILL!",
       "Recovered: Gadget",
     ]);
+  });
+  it("volatile", () => {
+    expect(volatile()).toContain("INDIRECT(B1) after re-target: 30");
+  });
+  it("reference-operators", () => {
+    expect(referenceOperators()).toContain("Union SUM: 140");
   });
 });
