@@ -12,7 +12,19 @@
  * runtime dependency.
  */
 import { unzip } from "./zip";
-import { bool, EMPTY, err, isErrorCode, num, str, type CellValue } from "@/engine/types";
+import { builtinFormatCode } from "./formats";
+import { stripFuturePrefixes } from "./futurefn";
+import {
+  bool,
+  EMPTY,
+  err,
+  isErrorCode,
+  makeRange,
+  num,
+  str,
+  type CellValue,
+  type EvalValue,
+} from "@/engine/types";
 import { Workbook, type WorkbookOptions } from "@/engine/workbook";
 import type { TotalsFunction } from "@/engine/tables";
 
@@ -21,6 +33,8 @@ export interface XlsxCell {
   readonly address: string;
   readonly formula: string | undefined;
   readonly cached: CellValue;
+  /** Number format code from the cell style, when not General. */
+  readonly numberFormat: string | undefined;
   /**
    * For array formulas (`<f t="array" ref="...">`), the covered range
    * (for example "D1:D4"). Cells inside the range other than the
@@ -33,6 +47,8 @@ export interface XlsxWorkbookData {
   readonly sheets: readonly string[];
   readonly cells: readonly XlsxCell[];
   readonly tables: readonly XlsxTable[];
+  /** Defined names as stored: name plus raw definition text. */
+  readonly definedNames: readonly { readonly name: string; readonly text: string }[];
 }
 
 export interface XlsxTable {
@@ -108,8 +124,44 @@ export function readXlsx(data: Uint8Array): XlsxWorkbookData {
     }
   }
 
+  // Styles: number formats per cell style index.
+  const formatByStyle: (string | undefined)[] = [];
+  const stylesXml = getText("xl/styles.xml");
+  if (stylesXml) {
+    const customFormats = new Map<number, string>();
+    const numFmtRe = /<numFmt\s+([^>]*?)\/>/g;
+    let nm: RegExpExecArray | null;
+    while ((nm = numFmtRe.exec(stylesXml)) !== null) {
+      const id = Number.parseInt(attr(nm[1] ?? "", "numFmtId") ?? "", 10);
+      const code = attr(nm[1] ?? "", "formatCode");
+      if (Number.isFinite(id) && code !== undefined) customFormats.set(id, code);
+    }
+    const xfsMatch = /<cellXfs[^>]*>([\s\S]*?)<\/cellXfs>/.exec(stylesXml);
+    if (xfsMatch) {
+      const xfRe = /<xf\s+([^>]*?)(?:\/>|>[\s\S]*?<\/xf>)/g;
+      let xm: RegExpExecArray | null;
+      while ((xm = xfRe.exec(xfsMatch[1] ?? "")) !== null) {
+        const fmtId = Number.parseInt(attr(xm[1] ?? "", "numFmtId") ?? "0", 10);
+        const code = customFormats.get(fmtId) ?? builtinFormatCode(fmtId);
+        formatByStyle.push(code === "General" ? undefined : code);
+      }
+    }
+  }
+
+  // Defined names (raw definition text; resolved at load).
+  const definedNames: { name: string; text: string }[] = [];
+  const workbookXmlForNames = getText("xl/workbook.xml") ?? "";
+  const dnRe = /<definedName\s+([^>]*?)>([\s\S]*?)<\/definedName>/g;
+  let dm: RegExpExecArray | null;
+  while ((dm = dnRe.exec(workbookXmlForNames)) !== null) {
+    const dnName = attr(dm[1] ?? "", "name");
+    if (dnName && !dnName.startsWith("_xlnm.")) {
+      definedNames.push({ name: dnName, text: decodeXml((dm[2] ?? "").trim()) });
+    }
+  }
+
   // Workbook sheets and relationships.
-  const workbookXml = getText("xl/workbook.xml") ?? "";
+  const workbookXml = workbookXmlForNames;
   const relsXml = getText("xl/_rels/workbook.xml.rels") ?? "";
   const relTargets = new Map<string, string>();
   const relRe = /<Relationship\s+([^>]*?)\/>/g;
@@ -154,7 +206,9 @@ export function readXlsx(data: Uint8Array): XlsxWorkbookData {
       if (!address) continue;
       const type = attr(tag, "t");
       const formulaMatch = /<f([^>]*)>([\s\S]*?)<\/f>/.exec(inner);
-      const formula = formulaMatch ? decodeXml(formulaMatch[2] ?? "") : undefined;
+      const formula = formulaMatch
+        ? stripFuturePrefixes(decodeXml(formulaMatch[2] ?? ""))
+        : undefined;
       const fTag = formulaMatch?.[1] ?? "";
       const arrayRef = attr(fTag, "t") === "array" ? attr(fTag, "ref") : undefined;
       const valueMatch = /<v>([\s\S]*?)<\/v>/.exec(inner);
@@ -187,7 +241,9 @@ export function readXlsx(data: Uint8Array): XlsxWorkbookData {
           }
         }
       }
-      cells.push({ sheet: info.name, address, formula, cached, arrayRef });
+      const styleIndex = Number.parseInt(attr(tag, "s") ?? "", 10);
+      const numberFormat = Number.isFinite(styleIndex) ? formatByStyle[styleIndex] : undefined;
+      cells.push({ sheet: info.name, address, formula, cached, numberFormat, arrayRef });
     }
   }
 
@@ -221,7 +277,7 @@ export function readXlsx(data: Uint8Array): XlsxWorkbookData {
     }
   }
 
-  return { sheets: sheetInfos.map((s) => s.name), cells, tables };
+  return { sheets: sheetInfos.map((s) => s.name), cells, tables, definedNames };
 }
 
 /** Resolve a relationship target against the referring part's folder. */
@@ -288,6 +344,9 @@ export function workbookFromXlsx(data: Uint8Array, options: WorkbookOptions = {}
     } else if (cell.cached.kind !== "empty" && !covered.has(`${cell.sheet}!${cell.address}`)) {
       wb.setCell(cell.sheet, cell.address, cell.cached);
     }
+    if (cell.numberFormat !== undefined) {
+      wb.setNumberFormat(cell.sheet, cell.address, cell.numberFormat);
+    }
   }
   // Tables register after cells so loading does not trigger expansion.
   // A malformed or conflicting table definition is skipped; its cells
@@ -307,7 +366,56 @@ export function workbookFromXlsx(data: Uint8Array, options: WorkbookOptions = {}
       // Skip: cells already loaded.
     }
   }
+  // Defined names resolve to values (the model's name store holds
+  // values, so reference-form names import as their current values).
+  for (const dn of parsed.definedNames) {
+    const value = resolveDefinedName(wb, dn.text);
+    if (value !== undefined) wb.defineName(dn.name, value);
+  }
   return wb;
+}
+
+function resolveDefinedName(wb: Workbook, text: string): EvalValue | undefined {
+  const trimmed = text.trim();
+  if (trimmed === "") return undefined;
+  if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    return str(trimmed.slice(1, -1).replace(/""/g, '"'));
+  }
+  if (/^TRUE$/i.test(trimmed)) return bool(true);
+  if (/^FALSE$/i.test(trimmed)) return bool(false);
+  if (isErrorCode(trimmed)) return err(trimmed);
+  const asNumber = Number(trimmed);
+  if (Number.isFinite(asNumber) && /^[+-]?[0-9]/.test(trimmed)) return num(asNumber);
+  if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+    const rows = trimmed.slice(1, -1).split(";");
+    const values: CellValue[] = [];
+    let cols = 0;
+    for (const rowText of rows) {
+      const parts = rowText.split(",");
+      cols = Math.max(cols, parts.length);
+      for (const part of parts) {
+        const v = resolveDefinedName(wb, part.trim());
+        values.push(v !== undefined && v.kind !== "range" ? v : EMPTY);
+      }
+    }
+    return makeRange(rows.length, cols, values, 1, 1, undefined);
+  }
+  // Reference form: Sheet1!$A$1 or 'My Sheet'!$A$1:$B$2.
+  const bang = trimmed.lastIndexOf("!");
+  if (bang > 0) {
+    let sheetPart = trimmed.slice(0, bang);
+    if (sheetPart.startsWith("'") && sheetPart.endsWith("'")) {
+      sheetPart = sheetPart.slice(1, -1).replace(/''/g, "'");
+    }
+    const range = parseRefRange(trimmed.slice(bang + 1).replace(/\$/g, ""));
+    if (range && wb.hasSheet(sheetPart)) {
+      if (range.r1 === range.r2 && range.c1 === range.c2) {
+        return wb.getCellValue(sheetPart, range.r1, range.c1);
+      }
+      return wb.readRangeValues(sheetPart, range.r1, range.c1, range.r2, range.c2);
+    }
+  }
+  return undefined;
 }
 
 function toTotalsFunction(raw: string | undefined): TotalsFunction | undefined {

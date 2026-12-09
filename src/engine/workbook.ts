@@ -125,6 +125,8 @@ interface CellRecord {
   spillCycle: boolean;
   /** Key of the spill anchor covering this cell, if any. */
   spillOwner: string | undefined;
+  /** Number format code (for example "yyyy-mm-dd"), when set. */
+  numberFormat: string | undefined;
 }
 
 /**
@@ -177,6 +179,14 @@ export class Sheet {
     return this.workbook.getFormula(this.name, address);
   }
 
+  setNumberFormat(address: CellAddress | string, format: string | undefined): void {
+    this.workbook.setNumberFormat(this.name, address, format);
+  }
+
+  getNumberFormat(address: CellAddress | string): string | undefined {
+    return this.workbook.getNumberFormat(this.name, address);
+  }
+
   addTable(name: string, ref: string, options: AddTableOptions = {}): TableInfo {
     return this.workbook.addTable(this.name, name, ref, options);
   }
@@ -205,6 +215,30 @@ export class Sheet {
  * The complete, test-executed example:
  * {@includeCode ../../examples/basic.ts}
  */
+export interface SheetSnapshot {
+  readonly name: string;
+  readonly cells: readonly SnapshotCell[];
+}
+
+export interface SnapshotCell {
+  readonly row: number;
+  readonly col: number;
+  readonly address: string;
+  /** Formula text without a leading "=", when the cell holds one. */
+  readonly formula: string | undefined;
+  /** Current computed or literal value. */
+  readonly value: CellValue;
+  readonly numberFormat: string | undefined;
+  /** Array-formula range for spill anchors, for example "B2:B5". */
+  readonly arrayRef: string | undefined;
+}
+
+export interface WorkbookSnapshot {
+  readonly sheets: readonly SheetSnapshot[];
+  readonly tables: readonly TableInfo[];
+  readonly definedNames: readonly { readonly name: string; readonly value: EvalValue }[];
+}
+
 export class Workbook implements WorkbookReader {
   private readonly sheets = new Map<string, Map<string, CellRecord>>();
   private readonly sheetOrder: string[] = [];
@@ -410,6 +444,78 @@ export class Workbook implements WorkbookReader {
   /** Internal table models (for the XLSX writer). */
   tableModels(): readonly TableModel[] {
     return [...this.tableMap.values()];
+  }
+
+  /**
+   * A write-oriented snapshot of the workbook: every stored cell with
+   * its formula, current value, and number format, plus tables and
+   * defined names. Spill anchors carry their array range; covered
+   * cells carry projected values without formulas. Totals cells
+   * without explicit content appear as SUBTOTAL formulas, matching
+   * how Excel stores them.
+   */
+  snapshot(): WorkbookSnapshot {
+    const sheets: SheetSnapshot[] = [];
+    for (const name of this.sheetOrder) {
+      const sheetMap = this.sheets.get(name);
+      const cells: SnapshotCell[] = [];
+      const seen = new Set<string>();
+      if (sheetMap) {
+        const records = [...sheetMap.values()].sort((a, b) => a.row - b.row || a.col - b.col);
+        for (const rec of records) {
+          const isFormula = rec.formula !== undefined;
+          const value = this.getCellValue(name, rec.row, rec.col);
+          const hasContent =
+            isFormula || rec.literal.kind !== "empty" || rec.spillOwner !== undefined;
+          if (!hasContent && rec.numberFormat === undefined) continue;
+          seen.add(cellKey(name, rec.row, rec.col));
+          let arrayRef: string | undefined;
+          if (rec.spill && rec.spill.rows * rec.spill.cols > 1) {
+            arrayRef = `${coordToA1({ row: rec.row as never, col: rec.col as never })}:${coordToA1({ row: (rec.row + rec.spill.rows - 1) as never, col: (rec.col + rec.spill.cols - 1) as never })}`;
+          }
+          cells.push({
+            row: rec.row,
+            col: rec.col,
+            address: coordToA1({ row: rec.row as never, col: rec.col as never }),
+            formula: isFormula ? (rec.formula ?? "").replace(/^=/, "") : undefined,
+            value,
+            numberFormat: rec.numberFormat,
+            arrayRef,
+          });
+        }
+      }
+      // Totals cells computed from totalsRowFunction have no record;
+      // materialize them as SUBTOTAL formulas.
+      for (const t of this.tableMap.values()) {
+        if (t.sheet !== name) continue;
+        const totals = totalsRowOf(t);
+        if (totals === undefined) continue;
+        t.columns.forEach((column, i) => {
+          const c = t.startCol + i;
+          if (seen.has(cellKey(name, totals, c))) return;
+          const fn = column.totalsFunction;
+          if (!fn || fn === "none") return;
+          const value = this.totalsValueAt(name, totals, c);
+          if (value === undefined) return;
+          cells.push({
+            row: totals,
+            col: c,
+            address: coordToA1({ row: totals as never, col: c as never }),
+            formula: `SUBTOTAL(${SUBTOTAL_CODES[fn]},${t.name}[${escapeColumnName(column.name)}])`,
+            value,
+            numberFormat: undefined,
+            arrayRef: undefined,
+          });
+        });
+      }
+      cells.sort((a, b) => a.row - b.row || a.col - b.col);
+      sheets.push({ name, cells });
+    }
+    return {
+      sheets,
+      tables: this.tables(),
+      definedNames: [...this.definedNames].map(([name, value]) => ({ name, value })),
+    };
   }
 
   private tableContaining(sheet: string, r: number, c: number): TableModel | undefined {
@@ -637,6 +743,7 @@ export class Workbook implements WorkbookReader {
         spillAttempt: undefined,
         spillCycle: false,
         spillOwner: undefined,
+        numberFormat: undefined,
       };
       sheetMap?.set(key, rec);
     }
@@ -700,6 +807,22 @@ export class Workbook implements WorkbookReader {
 
   formulaAt(sheet: string, r: number, c: number): string | undefined {
     return this.sheets.get(sheet)?.get(cellKey(sheet, r, c))?.formula;
+  }
+
+  /**
+   * Set (or clear, with undefined) a cell's number format code, for
+   * example "yyyy-mm-dd" or "#,##0.00". The format affects display
+   * and XLSX round-trips, never the stored value.
+   */
+  setNumberFormat(sheet: string, address: CellAddress | string, format: string | undefined): void {
+    const coord = coordOf(address);
+    const rec = this.record(sheet, coord.row, coord.col);
+    rec.numberFormat = format;
+  }
+
+  getNumberFormat(sheet: string, address: CellAddress | string): string | undefined {
+    const coord = coordOf(address);
+    return this.sheets.get(sheet)?.get(cellKey(sheet, coord.row, coord.col))?.numberFormat;
   }
 
   getValue(sheet: string, address: CellAddress | string): CellValue {
@@ -1279,6 +1402,23 @@ export class WorkbookBuilder<S extends string = never> {
 }
 
 export type { RangeCoord };
+
+/** SUBTOTAL codes Excel writes into totals rows (1xx: ignore hidden). */
+const SUBTOTAL_CODES: Record<string, number> = {
+  average: 101,
+  countNums: 102,
+  count: 103,
+  max: 104,
+  min: 105,
+  stdDev: 107,
+  sum: 109,
+  var: 110,
+};
+
+/** Escape a column name for use inside a structured reference. */
+function escapeColumnName(name: string): string {
+  return name.replace(/([[\]#@'])/g, "'$1");
+}
 
 function parseTableRef(
   ref: string,

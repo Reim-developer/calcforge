@@ -107,3 +107,5 @@ export {
   type XlsxWorkbookData,
 } from "@/xlsx/xlsx";
 export { inflate, unzip, ZipError, type ZipEntry } from "@/xlsx/zip";
+export { workbookToXlsx } from "@/xlsx/write";
+export type { SheetSnapshot, SnapshotCell, WorkbookSnapshot } from "@/engine/workbook";

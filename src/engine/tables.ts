@@ -66,7 +66,7 @@ export interface AddTableOptions {
    * false, columns are named Column1, Column2, ...
    */
   readonly columns?: readonly (string | TableColumn)[];
-  readonly styleName?: string;
+  readonly styleName?: string | undefined;
 }
 
 /** First data-body row of a table. */
