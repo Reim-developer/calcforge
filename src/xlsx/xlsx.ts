@@ -12,7 +12,7 @@
  * runtime dependency.
  */
 import { unzip } from "./zip";
-import { bool, EMPTY, err, num, str, type CellValue, type ErrorCode } from "@/engine/types";
+import { bool, EMPTY, err, isErrorCode, num, str, type CellValue } from "@/engine/types";
 import { Workbook, type WorkbookOptions } from "@/engine/workbook";
 
 export interface XlsxCell {
@@ -53,20 +53,10 @@ function attr(tag: string, name: string): string | undefined {
 }
 
 function errorFromText(text: string): CellValue {
-  const known: Record<string, ErrorCode> = {
-    "#DIV/0!": "#DIV/0!",
-    "#VALUE!": "#VALUE!",
-    "#REF!": "#REF!",
-    "#NAME?": "#NAME?",
-    "#NUM!": "#NUM!",
-    "#N/A": "#N/A",
-    "#NULL!": "#NULL!",
-    "#SPILL!": "#SPILL!",
-    "#CALC!": "#CALC!",
-    "Err:522": "#CYCLE!",
-  };
-  const code = known[text.trim()];
-  return code ? err(code) : err("#VALUE!");
+  const trimmed = text.trim();
+  // LibreOffice writes Err:522 for circular references.
+  if (trimmed === "Err:522") return err("#CYCLE!");
+  return isErrorCode(trimmed) ? err(trimmed) : err("#VALUE!");
 }
 
 /**
