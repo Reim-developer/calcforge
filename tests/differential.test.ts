@@ -156,6 +156,20 @@ const KNOWN_DIVERGENCES: Record<string, Divergence> = {
     classification: "oracle: LibreOffice cannot evaluate Sales[@Qty]; Excel gives the row value",
     expected: "80",
   },
+  // LibreOffice 24.2 has no SORT function; the calcforge-written
+  // array formula evaluates in Excel and calcforge.
+  "written-basic:Sheet1!B11": {
+    classification: "oracle: LibreOffice lacks SORT; Excel spills the sorted array",
+    expected: "3",
+  },
+  "written-basic:Sheet1!B12": {
+    classification: "oracle: LibreOffice lacks SORT; spill output cell",
+    expected: "4",
+  },
+  "written-basic:Sheet1!B13": {
+    classification: "oracle: LibreOffice lacks SORT; spill output cell",
+    expected: "5",
+  },
 };
 
 function valuesMatch(actual: CellValue, expected: CellValue): boolean {
