@@ -26,9 +26,48 @@ import {
   type EvalValue,
   type RangeValue,
 } from "@/engine/types";
-import { collectPrecedents } from "@/parser/ast";
+import { collectPrecedents, type Node } from "@/parser/ast";
 import { compileCriteria } from "./criteria";
 import { defineFunction, defineLazyFunction, type FunctionDef } from "./registry";
+
+function collectNameNodes(node: Node): Extract<Node, { type: "name" }>[] {
+  const out: Extract<Node, { type: "name" }>[] = [];
+  const walk = (n: Node): void => {
+    switch (n.type) {
+      case "name":
+        out.push(n);
+        break;
+      case "call":
+        for (const a of n.args) walk(a);
+        break;
+      case "unary":
+        walk(n.operand);
+        break;
+      case "binary":
+      case "intersect":
+        walk(n.left);
+        walk(n.right);
+        break;
+      case "union":
+        for (const p of n.parts) walk(p);
+        break;
+      case "array":
+        for (const row of n.rows) for (const c of row) walk(c);
+        break;
+      case "literal":
+      case "reference":
+      case "range":
+      case "range3d":
+      case "spillref":
+      case "structuredref":
+      case "missing":
+      case "error":
+        break;
+    }
+  };
+  walk(node);
+  return out;
+}
 
 function valuesEqualLoose(a: CellValue, b: CellValue): boolean {
   if (a.kind === "error" || b.kind === "error") return false;
@@ -425,6 +464,21 @@ export const lookupFunctions: FunctionDef[] = [
       }
       const target = parseIndirectText(coerced.value, a1, ctx.originRow, ctx.originCol);
       if (!target) return REF_ERR;
+      // A name inside the reference text that resolves to neither a
+      // defined name nor a table makes the text an invalid reference.
+      for (const nameNode of collectNameNodes(target)) {
+        const named = ctx.evaluate(nameNode);
+        if (named.kind === "error" && named.code === "#NAME?") {
+          const tableValue = ctx.evaluate({
+            type: "structuredref" as const,
+            table: nameNode.name,
+            specifiers: [],
+            columnFrom: undefined,
+            columnTo: undefined,
+          });
+          if (tableValue.kind === "error") return REF_ERR;
+        }
+      }
       // The resolved target becomes a real dependency until the next
       // evaluation re-resolves the text.
       ctx.noteDynamicPrecedents?.(collectPrecedents(target));
