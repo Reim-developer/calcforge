@@ -30,7 +30,7 @@ import {
   type CellCoord,
   type RangeCoord,
 } from "./address";
-import type { BinaryOp, Node } from "./ast";
+import type { BinaryOp, Node, StructuredSpecifier } from "./ast";
 import { sharedInterner } from "./interner";
 import { bool, err, isErrorCode, num, str, type CellValue } from "@/engine/types";
 
@@ -160,6 +160,11 @@ class Lexer {
     }
     if (ch === "'") {
       this.lexQuotedSheet(i);
+      return;
+    }
+    if (ch === "[") {
+      // Unqualified structured reference: [@Column], [[#Data],[Col]].
+      this.lexBracketSpec(i);
       return;
     }
     if (((CHAR_CLASS[code] ?? 0) & C_DIGIT) !== 0 || (ch === "." && this.isDigitAt(i + 1))) {
@@ -356,24 +361,49 @@ class Lexer {
     this.set(T_NUMBER, src.slice(start, i), start);
   }
 
+  /** Scan a balanced [...] group starting at i; returns the end index. */
+  private scanBrackets(i: number): number {
+    const src = this.src;
+    let depth = 0;
+    while (i < src.length) {
+      const ch = src[i] ?? "";
+      if (ch === "'") {
+        i += 2; // escaped character inside a structured reference
+        continue;
+      }
+      if (ch === "[") depth += 1;
+      else if (ch === "]") {
+        depth -= 1;
+        if (depth === 0) return i + 1;
+      }
+      i += 1;
+    }
+    return i;
+  }
+
+  private lexBracketSpec(start: number): void {
+    const end = this.scanBrackets(start);
+    this.i = end;
+    this.set(T_IDENT, this.src.slice(start, end), start);
+  }
+
   private lexIdent(start: number): void {
     const src = this.src;
     let i = start;
-    while (i < src.length) {
-      const code = src.charCodeAt(i);
-      if (isIdentPart(code, src[i] ?? "")) i += 1;
-      else break;
-    }
-    // R1C1 relative references contain bracketed offsets: R[-1]C[2].
-    while (src[i] === "[") {
-      const close = src.indexOf("]", i);
-      if (close < 0) break;
-      i = close + 1;
+    // Alternate identifier runs and bracket groups: R1C1 relative
+    // references (R[-1]C[2]) and structured references
+    // (Table1[[#All],[Amount]]) both interleave the two.
+    for (;;) {
       while (i < src.length) {
         const code = src.charCodeAt(i);
         if (isIdentPart(code, src[i] ?? "")) i += 1;
         else break;
       }
+      if (src[i] === "[") {
+        i = this.scanBrackets(i);
+        continue;
+      }
+      break;
     }
     const text = src.slice(start, i);
     if (src[i] === "!") {
@@ -648,6 +678,7 @@ class Parser {
     if (e) return { type: "literal", value: e };
     const ref = this.tryReference(text, -1);
     if (ref) return ref;
+    if (text.includes("[")) return this.parseStructuredRef(text);
     // 3D reference with unquoted endpoints: Sheet1:Sheet3!A1. The colon
     // is ambiguous with ranges, so look ahead for a sheet reference.
     if (this.kind() === T_COLON) {
@@ -664,6 +695,83 @@ class Parser {
       return this.parseWholeColumn(text, -1);
     }
     return { type: "name", name: text };
+  }
+
+  /**
+   * Parse a structured reference token: Table1[Column],
+   * Table1[[#All],[Column]], Table1[@Column], or the unqualified
+   * forms [@Column] / [[#Data],[A]:[B]] used inside tables.
+   */
+  private parseStructuredRef(text: string): Node {
+    const pos = this.tok.pos;
+    const bracketStart = text.indexOf("[");
+    const table = bracketStart > 0 ? text.slice(0, bracketStart) : undefined;
+    const spec = text.slice(bracketStart);
+    const inner = bracketInner(spec);
+    if (inner === undefined) {
+      throw new FormulaParseError(`malformed structured reference ${JSON.stringify(text)}`, pos);
+    }
+    const specifiers: StructuredSpecifier[] = [];
+    let columnFrom: string | undefined;
+    let columnTo: string | undefined;
+    const addSpecifier = (raw: string): void => {
+      const normalized = raw.toLowerCase().replace(/\s+/g, "");
+      const map: Record<string, StructuredSpecifier> = {
+        all: "all",
+        data: "data",
+        headers: "headers",
+        totals: "totals",
+        thisrow: "thisrow",
+      };
+      const found = map[normalized];
+      if (!found) {
+        throw new FormulaParseError(`unknown structured specifier #${raw}`, pos);
+      }
+      if (!specifiers.includes(found)) specifiers.push(found);
+    };
+    const addColumn = (raw: string): void => {
+      if (columnFrom !== undefined) {
+        throw new FormulaParseError("multiple columns in structured reference", pos);
+      }
+      columnFrom = unescapeColumn(raw);
+    };
+    const addItem = (raw: string): void => {
+      if (raw.startsWith("#")) {
+        addSpecifier(raw.slice(1));
+      } else if (raw.startsWith("@")) {
+        addSpecifier("this row");
+        const rest = raw.slice(1);
+        if (rest !== "") addColumn(rest);
+      } else {
+        addColumn(raw);
+      }
+    };
+    if (inner.startsWith("[")) {
+      // Multi-item form: [[#All],[Col]], [[#Data],[A]:[B]], [[@],[Col]]
+      for (const segment of splitTopLevel(inner, ",")) {
+        const rangeParts = splitTopLevel(segment, ":");
+        if (rangeParts.length === 2) {
+          const a = bracketInner(rangeParts[0] ?? "");
+          const b = bracketInner(rangeParts[1] ?? "");
+          if (a === undefined || b === undefined) {
+            throw new FormulaParseError("malformed column range in structured reference", pos);
+          }
+          addColumn(a);
+          columnTo = unescapeColumn(b);
+        } else if (rangeParts.length === 1) {
+          const item = bracketInner(segment);
+          if (item === undefined) {
+            throw new FormulaParseError("malformed item in structured reference", pos);
+          }
+          addItem(item);
+        } else {
+          throw new FormulaParseError("malformed column range in structured reference", pos);
+        }
+      }
+    } else {
+      addItem(inner);
+    }
+    return { type: "structuredref", table, specifiers, columnFrom, columnTo };
   }
 
   private parseReferenceRest(sheetId: number): Node {
@@ -848,6 +956,52 @@ class Parser {
     }
     return node;
   }
+}
+
+/** Inner text of a single balanced [...] group, or undefined. */
+function bracketInner(spec: string): string | undefined {
+  if (!spec.startsWith("[")) return undefined;
+  let depth = 0;
+  for (let i = 0; i < spec.length; i += 1) {
+    const ch = spec[i] ?? "";
+    if (ch === "'") {
+      i += 1;
+      continue;
+    }
+    if (ch === "[") depth += 1;
+    else if (ch === "]") {
+      depth -= 1;
+      if (depth === 0) return i === spec.length - 1 ? spec.slice(1, i) : undefined;
+    }
+  }
+  return undefined;
+}
+
+/** Split on a separator that appears at bracket depth zero. */
+function splitTopLevel(text: string, sep: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i] ?? "";
+    if (ch === "'") {
+      i += 1;
+      continue;
+    }
+    if (ch === "[") depth += 1;
+    else if (ch === "]") depth -= 1;
+    else if (ch === sep && depth === 0) {
+      parts.push(text.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(text.slice(start));
+  return parts;
+}
+
+/** Undo structured-reference escaping in a column name ('[ '], '#, '@, ''). */
+function unescapeColumn(raw: string): string {
+  return raw.replace(/'([[\]#@'])/g, "$1");
 }
 
 function errorLiteral(text: string): CellValue | undefined {

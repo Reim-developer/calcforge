@@ -14,6 +14,7 @@
 import { unzip } from "./zip";
 import { bool, EMPTY, err, isErrorCode, num, str, type CellValue } from "@/engine/types";
 import { Workbook, type WorkbookOptions } from "@/engine/workbook";
+import type { TotalsFunction } from "@/engine/tables";
 
 export interface XlsxCell {
   readonly sheet: string;
@@ -31,6 +32,20 @@ export interface XlsxCell {
 export interface XlsxWorkbookData {
   readonly sheets: readonly string[];
   readonly cells: readonly XlsxCell[];
+  readonly tables: readonly XlsxTable[];
+}
+
+export interface XlsxTable {
+  readonly sheet: string;
+  readonly name: string;
+  readonly ref: string;
+  readonly headerRow: boolean;
+  readonly totalsRow: boolean;
+  readonly columns: readonly {
+    readonly name: string;
+    readonly totalsFunction: string | undefined;
+  }[];
+  readonly styleName: string | undefined;
 }
 
 function decodeXml(text: string): string {
@@ -176,7 +191,78 @@ export function readXlsx(data: Uint8Array): XlsxWorkbookData {
     }
   }
 
-  return { sheets: sheetInfos.map((s) => s.name), cells };
+  // Tables: sheet XML references table parts through sheet rels.
+  const tables: XlsxTable[] = [];
+  for (const info of sheetInfos) {
+    const xml = getText(info.path);
+    if (!xml?.includes("<tableParts")) continue;
+    const relsPath = info.path.replace(/^(.*\/)([^/]+)$/, "$1_rels/$2.rels");
+    const sheetRelsXml = getText(relsPath) ?? "";
+    const sheetRels = new Map<string, string>();
+    let srm: RegExpExecArray | null;
+    const sheetRelRe = /<Relationship\s+([^>]*?)\/>/g;
+    while ((srm = sheetRelRe.exec(sheetRelsXml)) !== null) {
+      const tag = srm[1] ?? "";
+      const id = attr(tag, "Id");
+      const target = attr(tag, "Target");
+      if (id && target) sheetRels.set(id, target);
+    }
+    const partRe = /<tablePart\s+([^>]*?)\/>/g;
+    let pm: RegExpExecArray | null;
+    while ((pm = partRe.exec(xml)) !== null) {
+      const rid = attr(pm[1] ?? "", "r:id");
+      const target = rid ? sheetRels.get(rid) : undefined;
+      if (!target) continue;
+      const tablePath = resolvePartPath(info.path, target);
+      const tableXml = getText(tablePath);
+      if (!tableXml) continue;
+      const table = parseTableXml(info.name, tableXml);
+      if (table) tables.push(table);
+    }
+  }
+
+  return { sheets: sheetInfos.map((s) => s.name), cells, tables };
+}
+
+/** Resolve a relationship target against the referring part's folder. */
+function resolvePartPath(fromPart: string, target: string): string {
+  if (target.startsWith("/")) return target.slice(1);
+  const folder = fromPart.slice(0, fromPart.lastIndexOf("/") + 1);
+  const parts = `${folder}${target}`.split("/");
+  const out: string[] = [];
+  for (const part of parts) {
+    if (part === "..") out.pop();
+    else if (part !== "." && part !== "") out.push(part);
+  }
+  return out.join("/");
+}
+
+function parseTableXml(sheet: string, xml: string): XlsxTable | undefined {
+  const tableTag = /<table\s+([^>]*?)>/.exec(xml)?.[1] ?? "";
+  const name = attr(tableTag, "displayName") ?? attr(tableTag, "name");
+  const ref = attr(tableTag, "ref");
+  if (!name || !ref) return undefined;
+  const headerRowCount = Number.parseInt(attr(tableTag, "headerRowCount") ?? "1", 10);
+  const totalsRowCount = Number.parseInt(attr(tableTag, "totalsRowCount") ?? "0", 10);
+  const columns: { name: string; totalsFunction: string | undefined }[] = [];
+  const colRe = /<tableColumn\s+([^>]*?)(?:\/>|>[\s\S]*?<\/tableColumn>)/g;
+  let cm: RegExpExecArray | null;
+  while ((cm = colRe.exec(xml)) !== null) {
+    const tag = cm[1] ?? "";
+    const colName = attr(tag, "name");
+    if (!colName) continue;
+    columns.push({ name: colName, totalsFunction: attr(tag, "totalsRowFunction") });
+  }
+  const styleTag = /<tableStyleInfo\s+([^>]*?)\/>/.exec(xml)?.[1] ?? "";
+  return {
+    sheet,
+    name,
+    ref,
+    headerRow: headerRowCount > 0,
+    totalsRow: totalsRowCount > 0,
+    columns,
+    styleName: attr(styleTag, "name"),
+  };
 }
 
 /**
@@ -203,7 +289,42 @@ export function workbookFromXlsx(data: Uint8Array, options: WorkbookOptions = {}
       wb.setCell(cell.sheet, cell.address, cell.cached);
     }
   }
+  // Tables register after cells so loading does not trigger expansion.
+  // A malformed or conflicting table definition is skipped; its cells
+  // remain loaded as ordinary cells.
+  for (const table of parsed.tables) {
+    try {
+      wb.addTable(table.sheet, table.name, table.ref, {
+        headerRow: table.headerRow,
+        totalsRow: table.totalsRow,
+        columns: table.columns.map((c) => ({
+          name: c.name,
+          totalsFunction: toTotalsFunction(c.totalsFunction),
+        })),
+        styleName: table.styleName,
+      });
+    } catch {
+      // Skip: cells already loaded.
+    }
+  }
   return wb;
+}
+
+function toTotalsFunction(raw: string | undefined): TotalsFunction | undefined {
+  switch (raw) {
+    case "sum":
+    case "average":
+    case "count":
+    case "countNums":
+    case "max":
+    case "min":
+    case "stdDev":
+    case "var":
+      return raw;
+    case undefined:
+    default:
+      return undefined;
+  }
 }
 
 /** Addresses covered by array-formula ranges, excluding anchors. */

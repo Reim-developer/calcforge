@@ -76,6 +76,87 @@ function matchingIndices(pairs: readonly CriteriaPair[]): number[] | CellValue {
 }
 
 export const statisticalFunctions: FunctionDef[] = [
+  defineLazyFunction({
+    name: "SUBTOTAL",
+    minArgs: 2,
+    impl: (ctx, args) => {
+      const codeNode = args[0];
+      if (!codeNode) return VALUE_ERR;
+      const codeEval = ctx.evaluate(codeNode);
+      const codeValue = codeEval.kind === "range" ? (codeEval.values[0] ?? EMPTY) : codeEval;
+      if (codeValue.kind === "error") return codeValue;
+      if (codeValue.kind !== "number") return VALUE_ERR;
+      const code = Math.trunc(codeValue.value);
+      const base = code >= 101 && code <= 111 ? code - 100 : code;
+      if (base < 1 || base > 11) return VALUE_ERR;
+      // Collect values, excluding cells whose formula is a nested
+      // SUBTOTAL (Excel's nesting rule). The 1xx codes additionally
+      // ignore hidden rows; this engine has no hidden-row model, so
+      // they coincide with the base codes.
+      const values: CellValue[] = [];
+      for (let i = 1; i < args.length; i += 1) {
+        const argNode = args[i];
+        if (!argNode) continue;
+        const ref = ctx.resolveRef(argNode);
+        if (ref) {
+          for (let r = ref.startRow; r <= ref.endRow; r += 1) {
+            for (let c = ref.startCol; c <= ref.endCol; c += 1) {
+              const formula = ctx.formulaAt(ref.sheet, r, c);
+              if (formula !== undefined && /^\s*SUBTOTAL\s*\(/i.test(formula)) continue;
+              values.push(ctx.readRange(ref.sheet, r, c, r, c).values[0] ?? EMPTY);
+            }
+          }
+        } else {
+          const evaluated = ctx.evaluate(argNode);
+          if (evaluated.kind === "range") values.push(...evaluated.values);
+          else values.push(evaluated);
+        }
+      }
+      if (base === 3) {
+        return num(values.filter((v) => v.kind !== "empty").length);
+      }
+      const xs = collectNumbers([
+        asRange(
+          {
+            kind: "range",
+            rows: values.length,
+            cols: 1,
+            values,
+            originRow: 1,
+            originCol: 1,
+            sheet: undefined,
+          },
+          1,
+          1,
+        ),
+      ]);
+      if (!Array.isArray(xs)) return xs;
+      switch (base) {
+        case 1:
+          return xs.length === 0 ? DIV0 : num(mean(xs));
+        case 2:
+          return num(xs.length);
+        case 4:
+          return num(xs.length === 0 ? 0 : Math.max(...xs));
+        case 5:
+          return num(xs.length === 0 ? 0 : Math.min(...xs));
+        case 6:
+          return num(xs.reduce((a, b) => a * b, 1));
+        case 7:
+          return xs.length < 2 ? DIV0 : num(Math.sqrt(variance(xs, true)));
+        case 8:
+          return xs.length === 0 ? DIV0 : num(Math.sqrt(variance(xs, false)));
+        case 9:
+          return num(xs.reduce((a, b) => a + b, 0));
+        case 10:
+          return xs.length < 2 ? DIV0 : num(variance(xs, true));
+        case 11:
+          return xs.length === 0 ? DIV0 : num(variance(xs, false));
+        default:
+          return VALUE_ERR;
+      }
+    },
+  }),
   defineFunction({
     name: "AVERAGE",
     args: [] as const,

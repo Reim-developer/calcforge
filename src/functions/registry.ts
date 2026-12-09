@@ -101,6 +101,8 @@ export interface EvalContext {
     endRow: number,
     endCol: number,
   ) => RangeValue;
+  /** Formula text at a cell, if it holds one (SUBTOTAL nesting rule). */
+  readonly formulaAt: (sheet: string, row: number, col: number) => string | undefined;
 }
 
 export interface FunctionDef {

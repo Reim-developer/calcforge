@@ -26,18 +26,25 @@
  */
 import {
   cellKey,
+  colToLetters,
   coordOf,
   coordToA1,
   MAX_COL,
   MAX_ROW,
   normalizeRange,
+  parseA1,
   rangeContains,
   type CellAddress,
   type CellCoord,
   type RangeCoord,
 } from "@/parser/address";
-import { collectPrecedents, type Node, type Precedents } from "@/parser/ast";
-import { scalarize } from "./coercion";
+import {
+  collectPrecedents,
+  type Node,
+  type Precedents,
+  type StructuredSpecifier,
+} from "@/parser/ast";
+import { collectNumbers, scalarize } from "./coercion";
 import { Evaluator, type WorkbookReader } from "./evaluator";
 import { arrayFunctions } from "@/functions/arrays";
 import { datetimeFunctions } from "@/functions/datetime";
@@ -50,6 +57,20 @@ import { statisticalFunctions } from "@/functions/statistical";
 import { textFunctions } from "@/functions/text";
 import { parseFormula } from "@/parser/parser";
 import {
+  dataEndRow,
+  dataStartRow,
+  isValidTableName,
+  tableBodyContains,
+  tableColumnIndex,
+  tableContains,
+  totalsRowOf,
+  uniqueColumnName,
+  type AddTableOptions,
+  type TableColumn,
+  type TableInfo,
+  type TableModel,
+} from "./tables";
+import {
   CYCLE_ERR,
   EMPTY,
   err,
@@ -59,6 +80,7 @@ import {
   REF_ERR,
   SPILL_ERR,
   toCellValue,
+  VALUE_ERR,
   type CellInput,
   type CellValue,
   type EvalValue,
@@ -154,6 +176,18 @@ export class Sheet {
   getFormula(address: CellAddress | string): string | undefined {
     return this.workbook.getFormula(this.name, address);
   }
+
+  addTable(name: string, ref: string, options: AddTableOptions = {}): TableInfo {
+    return this.workbook.addTable(this.name, name, ref, options);
+  }
+
+  tables(): TableInfo[] {
+    return this.workbook.tables().filter((t) => t.sheet === this.name);
+  }
+
+  appendTableRow(name: string, values: readonly CellInput[]): number {
+    return this.workbook.appendTableRow(name, values);
+  }
 }
 
 /**
@@ -174,6 +208,10 @@ export class Sheet {
 export class Workbook implements WorkbookReader {
   private readonly sheets = new Map<string, Map<string, CellRecord>>();
   private readonly sheetOrder: string[] = [];
+  /** Tables by lower-cased name. */
+  private readonly tableMap = new Map<string, TableModel>();
+  /** Totals cells currently being computed (cycle guard). */
+  private readonly computingTotals = new Set<string>();
   private readonly definedNames = new Map<string, EvalValue>();
   private readonly registry: FunctionRegistry;
   private readonly evaluator: Evaluator;
@@ -276,6 +314,302 @@ export class Workbook implements WorkbookReader {
     return undefined;
   }
 
+  // --- tables -------------------------------------------------------------
+
+  /**
+   * Define an Excel Table over a rectangle, for example
+   * `addTable("Sheet1", "Sales", "A1:C10", { totalsRow: true })`.
+   * Column names come from the header row unless given in options.
+   *
+   * @throws Error on an invalid name, a duplicate name, a malformed
+   * reference, or overlap with an existing table.
+   */
+  addTable(sheet: string, name: string, ref: string, options: AddTableOptions = {}): TableInfo {
+    const canonicalSheet = this.resolveSheetName(sheet) ?? sheet;
+    if (!this.sheets.has(canonicalSheet)) this.addSheet(canonicalSheet);
+    if (!isValidTableName(name)) throw new Error(`invalid table name: ${name}`);
+    if (this.tableMap.has(name.toLowerCase())) throw new Error(`duplicate table name: ${name}`);
+    const rect = parseTableRef(ref);
+    if (!rect) throw new Error(`invalid table reference: ${ref}`);
+    for (const existing of this.tableMap.values()) {
+      if (existing.sheet !== canonicalSheet) continue;
+      const overlaps =
+        rect.startRow <= existing.endRow &&
+        rect.endRow >= existing.startRow &&
+        rect.startCol <= existing.endCol &&
+        rect.endCol >= existing.startCol;
+      if (overlaps) throw new Error(`table ${name} overlaps table ${existing.name}`);
+    }
+    const headerRow = options.headerRow ?? true;
+    const width = rect.endCol - rect.startCol + 1;
+    let columns: TableColumn[];
+    if (options.columns) {
+      if (options.columns.length !== width) {
+        throw new Error(`table ${name}: expected ${width} columns, got ${options.columns.length}`);
+      }
+      columns = options.columns.map((c) => (typeof c === "string" ? { name: c } : { ...c }));
+    } else if (headerRow) {
+      columns = [];
+      for (let c = rect.startCol; c <= rect.endCol; c += 1) {
+        const v = this.getCellValue(canonicalSheet, rect.startRow, c);
+        const label =
+          v.kind === "string" && v.value !== "" ? v.value : `Column${c - rect.startCol + 1}`;
+        columns.push({ name: uniqueColumnName(columns, label) });
+      }
+    } else {
+      columns = Array.from({ length: width }, (_v, i) => ({ name: `Column${i + 1}` }));
+    }
+    const model: TableModel = {
+      name,
+      sheet: canonicalSheet,
+      startRow: rect.startRow,
+      startCol: rect.startCol,
+      endRow: rect.endRow,
+      endCol: rect.endCol,
+      headerRow,
+      totalsRow: options.totalsRow ?? false,
+      columns,
+      styleName: options.styleName,
+    };
+    this.tableMap.set(name.toLowerCase(), model);
+    this.dirtyTableDependents(model);
+    return tableInfoOf(model);
+  }
+
+  getTable(name: string): TableInfo | undefined {
+    const model = this.tableMap.get(name.toLowerCase());
+    return model ? tableInfoOf(model) : undefined;
+  }
+
+  tables(): TableInfo[] {
+    return [...this.tableMap.values()].map(tableInfoOf);
+  }
+
+  /**
+   * Append a data row to a table (above the totals row when present)
+   * and return its row number. Values are literals, written across
+   * the table columns from the left; missing trailing values stay
+   * empty.
+   *
+   * @throws Error when the table does not exist.
+   */
+  appendTableRow(name: string, values: readonly CellInput[]): number {
+    const t = this.tableMap.get(name.toLowerCase());
+    if (!t) throw new Error(`unknown table: ${name}`);
+    const insertRow = dataEndRow(t) + 1;
+    t.endRow += 1;
+    values.forEach((value, i) => {
+      const c = t.startCol + i;
+      if (c > t.endCol) return;
+      this.setCell(t.sheet, `${colToLetters(c)}${insertRow}`, value);
+    });
+    this.dirtyTableDependents(t);
+    return insertRow;
+  }
+
+  /** Internal table models (for the XLSX writer). */
+  tableModels(): readonly TableModel[] {
+    return [...this.tableMap.values()];
+  }
+
+  private tableContaining(sheet: string, r: number, c: number): TableModel | undefined {
+    for (const t of this.tableMap.values()) {
+      if (t.sheet === sheet && tableContains(t, r, c)) return t;
+    }
+    return undefined;
+  }
+
+  resolveStructuredRef(
+    table: string | undefined,
+    specifiers: readonly StructuredSpecifier[],
+    columnFrom: string | undefined,
+    columnTo: string | undefined,
+    ctxSheet: string,
+    ctxRow: number,
+    ctxCol: number,
+  ):
+    | { sheet: string; startRow: number; startCol: number; endRow: number; endCol: number }
+    | CellValue {
+    const model =
+      table !== undefined
+        ? this.tableMap.get(table.toLowerCase())
+        : this.tableContaining(ctxSheet, ctxRow, ctxCol);
+    if (!model) return table !== undefined ? REF_ERR : VALUE_ERR;
+    // Columns.
+    let startCol = model.startCol;
+    let endCol = model.endCol;
+    if (columnFrom !== undefined) {
+      const fromIdx = tableColumnIndex(model, columnFrom);
+      if (fromIdx === undefined) return REF_ERR;
+      const toIdx = columnTo !== undefined ? tableColumnIndex(model, columnTo) : fromIdx;
+      if (toIdx === undefined) return REF_ERR;
+      startCol = model.startCol + Math.min(fromIdx, toIdx);
+      endCol = model.startCol + Math.max(fromIdx, toIdx);
+    }
+    // Rows: the last band specifier wins; thisrow overrides the band.
+    const bodyStart = dataStartRow(model);
+    const bodyEnd = dataEndRow(model);
+    let startRow = bodyStart;
+    let endRow = bodyEnd;
+    for (const spec of specifiers) {
+      switch (spec) {
+        case "all":
+          startRow = model.startRow;
+          endRow = model.endRow;
+          break;
+        case "data":
+          startRow = bodyStart;
+          endRow = bodyEnd;
+          break;
+        case "headers":
+          if (!model.headerRow) return REF_ERR;
+          startRow = model.startRow;
+          endRow = model.startRow;
+          break;
+        case "totals": {
+          const totals = totalsRowOf(model);
+          if (totals === undefined) return REF_ERR;
+          startRow = totals;
+          endRow = totals;
+          break;
+        }
+        case "thisrow":
+          break;
+      }
+    }
+    if (specifiers.includes("thisrow")) {
+      const totals = totalsRowOf(model);
+      if (ctxRow >= bodyStart && ctxRow <= bodyEnd) {
+        startRow = ctxRow;
+        endRow = ctxRow;
+      } else if (totals !== undefined && ctxRow === totals) {
+        startRow = totals;
+        endRow = totals;
+      } else {
+        return VALUE_ERR;
+      }
+    }
+    if (endRow < startRow) return REF_ERR;
+    return { sheet: model.sheet, startRow, startCol, endRow, endCol };
+  }
+
+  /** Computed totals-row value at (r, c), when the cell is a totals cell. */
+  private totalsValueAt(sheet: string, r: number, c: number): CellValue | undefined {
+    for (const t of this.tableMap.values()) {
+      if (t.sheet !== sheet || totalsRowOf(t) !== r) continue;
+      if (c < t.startCol || c > t.endCol) continue;
+      const column = t.columns[c - t.startCol];
+      const fn = column?.totalsFunction;
+      if (!fn || fn === "none") return undefined;
+      const key = `${t.name.toLowerCase()}\u0000${c}`;
+      if (this.computingTotals.has(key)) return CYCLE_ERR;
+      this.computingTotals.add(key);
+      try {
+        return this.computeTotals(t, c, fn);
+      } finally {
+        this.computingTotals.delete(key);
+      }
+    }
+    return undefined;
+  }
+
+  private computeTotals(t: TableModel, col: number, fn: string): CellValue {
+    const start = dataStartRow(t);
+    const end = dataEndRow(t);
+    if (end < start) {
+      return fn === "sum" || fn === "count" || fn === "countNums" || fn === "max" || fn === "min"
+        ? num(0)
+        : err("#DIV/0!");
+    }
+    const range = this.readRangeValues(t.sheet, start, col, end, col);
+    if (fn === "count") {
+      return num(range.values.filter((v) => v.kind !== "empty").length);
+    }
+    const collected = collectNumbers([range]);
+    if (!Array.isArray(collected)) return collected;
+    const xs = collected;
+    switch (fn) {
+      case "sum":
+        return num(xs.reduce((a, b) => a + b, 0));
+      case "countNums":
+        return num(xs.length);
+      case "max":
+        return num(xs.length ? Math.max(...xs) : 0);
+      case "min":
+        return num(xs.length ? Math.min(...xs) : 0);
+      case "average":
+        return xs.length ? num(xs.reduce((a, b) => a + b, 0) / xs.length) : err("#DIV/0!");
+      case "stdDev":
+      case "var": {
+        if (xs.length < 2) return err("#DIV/0!");
+        const mean = xs.reduce((a, b) => a + b, 0) / xs.length;
+        const variance = xs.reduce((a, b) => a + (b - mean) ** 2, 0) / (xs.length - 1);
+        return num(fn === "var" ? variance : Math.sqrt(variance));
+      }
+      default:
+        return VALUE_ERR;
+    }
+  }
+
+  /** Dirty every formula that references the table (or sits inside it). */
+  private dirtyTableDependents(t: TableModel): void {
+    for (const sheetMap of this.sheets.values()) {
+      for (const rec of sheetMap.values()) {
+        if (!rec.precedents || rec.precedents.tables.length === 0) continue;
+        const hit = rec.precedents.tables.some((name) =>
+          name === undefined
+            ? rec.sheet === t.sheet && tableContains(t, rec.row, rec.col)
+            : name.toLowerCase() === t.name.toLowerCase(),
+        );
+        if (hit) {
+          rec.dirty = true;
+          this.dirtyAnchorsPending = true;
+          this.markDependentsDirty(rec.sheet, rec.row, rec.col);
+        }
+      }
+    }
+  }
+
+  /**
+   * Table side effects of writing a cell: header renames and expansion
+   * when a non-empty value lands in the row below the table.
+   */
+  private applyTableWriteEffects(sheet: string, r: number, c: number, nonEmpty: boolean): void {
+    for (const t of this.tableMap.values()) {
+      if (t.sheet !== sheet) continue;
+      if (c < t.startCol || c > t.endCol) continue;
+      if (t.headerRow && r === t.startRow) {
+        const idx = c - t.startCol;
+        const v = this.getCellValue(sheet, r, c);
+        const label = v.kind === "string" && v.value !== "" ? v.value : `Column${idx + 1}`;
+        const others = t.columns.filter((_col, i) => i !== idx);
+        const renamed = uniqueColumnName(others, label);
+        const existing = t.columns[idx];
+        if (existing && existing.name !== renamed) {
+          t.columns[idx] = { ...existing, name: renamed };
+          this.dirtyTableDependents(t);
+        }
+      } else if (nonEmpty && r === t.endRow + 1) {
+        // Writing below the table inserts a data row above the totals
+        // row; the written value lands in the inserted row.
+        const insertRow = dataEndRow(t) + 1;
+        t.endRow += 1;
+        if (insertRow !== r) {
+          const source = this.sheets.get(sheet)?.get(cellKey(sheet, r, c));
+          const formula = source?.formula;
+          const literal = source?.literal ?? EMPTY;
+          const target = `${colToLetters(c)}${insertRow}`;
+          if (formula !== undefined) this.setFormula(sheet, target, formula);
+          else this.setCell(sheet, target, literal);
+          this.setCell(sheet, `${colToLetters(c)}${r}`, null);
+        }
+        this.dirtyTableDependents(t);
+        const totals = totalsRowOf(t);
+        if (totals !== undefined) this.markDependentsDirty(sheet, totals, c);
+      }
+    }
+  }
+
   // --- cell access --------------------------------------------------------
 
   private record(sheet: string, r: number, c: number): CellRecord {
@@ -326,6 +660,7 @@ export class Workbook implements WorkbookReader {
     rec.dirty = false;
     this.dirtyRectDependents(rec, [oldRect]);
     this.markDependentsDirty(sheet, coord.row, coord.col);
+    this.applyTableWriteEffects(sheet, coord.row, coord.col, rec.literal.kind !== "empty");
   }
 
   setFormula(sheet: string, address: CellAddress | string, formula: string): void {
@@ -354,12 +689,17 @@ export class Workbook implements WorkbookReader {
     this.dependentsIndex = undefined;
     this.dirtyRectDependents(rec, [oldRect]);
     this.markDependentsDirty(sheet, coord.row, coord.col);
+    this.applyTableWriteEffects(sheet, coord.row, coord.col, true);
   }
 
   getFormula(sheet: string, address: CellAddress | string): string | undefined {
     const coord = coordOf(address);
     const rec = this.sheets.get(sheet)?.get(cellKey(sheet, coord.row, coord.col));
     return rec?.formula;
+  }
+
+  formulaAt(sheet: string, r: number, c: number): string | undefined {
+    return this.sheets.get(sheet)?.get(cellKey(sheet, r, c))?.formula;
   }
 
   getValue(sheet: string, address: CellAddress | string): CellValue {
@@ -398,8 +738,12 @@ export class Workbook implements WorkbookReader {
       }
       // The spill was torn down; the cell now stands on its own.
     }
-    if (!rec) return EMPTY;
+    if (!rec) return this.totalsValueAt(sheet, r, c) ?? EMPTY;
     if (rec.ast === undefined) {
+      if (!rec.parseError && rec.literal.kind === "empty") {
+        const totals = this.totalsValueAt(sheet, r, c);
+        if (totals !== undefined) return totals;
+      }
       return rec.parseError ? err("#NAME?") : rec.literal;
     }
     if (!rec.dirty && !rec.volatile) return rec.cached;
@@ -452,6 +796,17 @@ export class Workbook implements WorkbookReader {
         rec.row,
         rec.col,
       );
+    }
+    // Totals cells without records still hold computed values.
+    for (const t of this.tableMap.values()) {
+      if (t.sheet !== sheet) continue;
+      const totals = totalsRowOf(t);
+      if (totals === undefined || totals < startRow || totals > endRow) continue;
+      for (let c = Math.max(startCol, t.startCol); c <= Math.min(endCol, t.endCol); c += 1) {
+        if (sheetMap.has(cellKey(sheet, totals, c))) continue;
+        const v = this.totalsValueAt(sheet, totals, c);
+        if (v !== undefined) values[(totals - startRow) * cols + (c - startCol)] = v;
+      }
     }
     return makeRange(rows, cols, values, startRow, startCol, sheet);
   }
@@ -668,7 +1023,10 @@ export class Workbook implements WorkbookReader {
     this.forEachRectCell(rec, rect, (r, c) => {
       if (obstructed) return;
       const other = sheetMap?.get(cellKey(rec.sheet, r, c));
-      if (!other) return;
+      if (!other) {
+        if (this.totalsValueAt(rec.sheet, r, c) !== undefined) obstructed = true;
+        return;
+      }
       if (other.spillOwner !== undefined && other.spillOwner !== key) obstructed = true;
       else if (other.formula !== undefined || other.parseError) obstructed = true;
       else if (other.literal.kind !== "empty") obstructed = true;
@@ -701,6 +1059,7 @@ export class Workbook implements WorkbookReader {
         case "reference":
         case "range":
         case "range3d":
+        case "structuredref":
         case "spillref":
         case "name":
         case "missing":
@@ -729,6 +1088,7 @@ export class Workbook implements WorkbookReader {
         if (rec.precedents.ranges.length > 0 || rec.precedents.ranges3d.length > 0) {
           this.rangeDependents.push(rec);
         }
+        if (rec.precedents.tables.length > 0) this.rangeDependents.push(rec);
       }
     }
   }
@@ -742,6 +1102,19 @@ export class Workbook implements WorkbookReader {
       for (const range of rec.precedents.ranges) {
         const normalized = normalizeRange({ ...range, sheet: range.sheet ?? rec.sheet });
         if (rangeContains(normalized, sheet, r, c)) {
+          out.push(rec);
+          break;
+        }
+      }
+      // A structured reference depends on its table's whole rectangle
+      // (headers and totals included: renames and totals changes
+      // re-resolve the reference).
+      for (const tableName of rec.precedents.tables) {
+        const t =
+          tableName !== undefined
+            ? this.tableMap.get(tableName.toLowerCase())
+            : this.tableContaining(rec.sheet, rec.row, rec.col);
+        if (t?.sheet === sheet && tableContains(t, r, c)) {
           out.push(rec);
           break;
         }
@@ -770,6 +1143,14 @@ export class Workbook implements WorkbookReader {
 
   private markDependentsDirty(sheet: string, r: number, c: number, excludeKey?: string): void {
     const queue: { sheet: string; row: number; col: number }[] = [{ sheet, row: r, col: c }];
+    // A data-body edit changes the column's totals cell: treat the
+    // totals coordinate as changed so its dependents dirty too.
+    for (const t of this.tableMap.values()) {
+      if (t.sheet === sheet && tableBodyContains(t, r, c)) {
+        const totals = totalsRowOf(t);
+        if (totals !== undefined) queue.push({ sheet, row: totals, col: c });
+      }
+    }
     const seen = new Set<string>([cellKey(sheet, r, c)]);
     if (excludeKey) seen.add(excludeKey);
     while (queue.length > 0) {
@@ -898,3 +1279,31 @@ export class WorkbookBuilder<S extends string = never> {
 }
 
 export type { RangeCoord };
+
+function parseTableRef(
+  ref: string,
+): { startRow: number; startCol: number; endRow: number; endCol: number } | undefined {
+  const parts = ref.split(":");
+  if (parts.length < 1 || parts.length > 2) return undefined;
+  const a = parseA1(parts[0] ?? "");
+  const b = parts.length === 2 ? parseA1(parts[1] ?? "") : a;
+  if (!a || !b) return undefined;
+  return {
+    startRow: Math.min(a.coord.row, b.coord.row),
+    startCol: Math.min(a.coord.col, b.coord.col),
+    endRow: Math.max(a.coord.row, b.coord.row),
+    endCol: Math.max(a.coord.col, b.coord.col),
+  };
+}
+
+function tableInfoOf(t: TableModel): TableInfo {
+  return {
+    name: t.name,
+    sheet: t.sheet,
+    ref: `${colToLetters(t.startCol)}${t.startRow}:${colToLetters(t.endCol)}${t.endRow}`,
+    headerRow: t.headerRow,
+    totalsRow: t.totalsRow,
+    columns: t.columns.map((c) => ({ ...c })),
+    styleName: t.styleName,
+  };
+}

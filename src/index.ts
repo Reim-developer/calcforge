@@ -20,7 +20,7 @@ export {
   type RangeCoord,
   type RowIndex,
 } from "@/parser/address";
-export type { BinaryOp, Node, Precedents } from "@/parser/ast";
+export type { BinaryOp, Node, Precedents, StructuredSpecifier } from "@/parser/ast";
 export { collectPrecedents } from "@/parser/ast";
 export {
   compareValues,
@@ -91,5 +91,19 @@ export {
   WorkbookBuilder,
   type WorkbookOptions,
 } from "@/engine/workbook";
-export { readXlsx, workbookFromXlsx, type XlsxCell, type XlsxWorkbookData } from "@/xlsx/xlsx";
+export {
+  isValidTableName,
+  TOTALS_FUNCTIONS,
+  type AddTableOptions,
+  type TableColumn,
+  type TableInfo,
+  type TotalsFunction,
+} from "@/engine/tables";
+export {
+  readXlsx,
+  workbookFromXlsx,
+  type XlsxCell,
+  type XlsxTable,
+  type XlsxWorkbookData,
+} from "@/xlsx/xlsx";
 export { inflate, unzip, ZipError, type ZipEntry } from "@/xlsx/zip";

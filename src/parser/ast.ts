@@ -15,6 +15,10 @@ export const UNARY_OPS = ["-", "+", "%"] as const;
 
 export type UnaryOp = (typeof UNARY_OPS)[number];
 
+export const STRUCTURED_SPECIFIERS = ["all", "data", "headers", "totals", "thisrow"] as const;
+
+export type StructuredSpecifier = (typeof STRUCTURED_SPECIFIERS)[number];
+
 export type Node =
   | { readonly type: "literal"; readonly value: CellValue }
   | {
@@ -40,6 +44,15 @@ export type Node =
       readonly coord: CellCoord;
     }
   | { readonly type: "name"; readonly name: string }
+  | {
+      readonly type: "structuredref";
+      /** Table name as written; undefined for unqualified refs ([@Col]). */
+      readonly table: string | undefined;
+      /** Normalized specifiers: all, data, headers, totals, thisrow. */
+      readonly specifiers: readonly StructuredSpecifier[];
+      readonly columnFrom: string | undefined;
+      readonly columnTo: string | undefined;
+    }
   | { readonly type: "unary"; readonly op: UnaryOp; readonly operand: Node }
   | { readonly type: "binary"; readonly op: BinaryOp; readonly left: Node; readonly right: Node }
   | {
@@ -64,6 +77,8 @@ export interface Precedents {
     readonly range: RangeCoord;
   }[];
   readonly names: readonly string[];
+  /** Tables named by structured references (undefined = containing table). */
+  readonly tables: readonly (string | undefined)[];
   /** Spill-range references (A1#): precedents are the anchor cell plus its spill range. */
   readonly spillRefs: readonly {
     readonly sheet: string | undefined;
@@ -76,6 +91,7 @@ export function collectPrecedents(node: Node): Precedents {
   const ranges: RangeCoord[] = [];
   const ranges3d: { sheetFrom: string; sheetTo: string; range: RangeCoord }[] = [];
   const names: string[] = [];
+  const tables: (string | undefined)[] = [];
   const spillRefs: { sheet: string | undefined; coord: CellCoord }[] = [];
   const walk = (n: Node): void => {
     switch (n.type) {
@@ -100,6 +116,9 @@ export function collectPrecedents(node: Node): Precedents {
       case "name":
         names.push(n.name);
         break;
+      case "structuredref":
+        tables.push(n.table);
+        break;
       case "unary":
         walk(n.operand);
         break;
@@ -120,5 +139,5 @@ export function collectPrecedents(node: Node): Precedents {
     }
   };
   walk(node);
-  return { cells, ranges, ranges3d, names, spillRefs };
+  return { cells, ranges, ranges3d, names, tables, spillRefs };
 }

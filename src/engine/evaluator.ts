@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 import { normalizeRange, type RangeCoord } from "@/parser/address";
-import type { BinaryOp, Node } from "@/parser/ast";
+import type { BinaryOp, Node, StructuredSpecifier } from "@/parser/ast";
 import {
   arithmetic,
   broadcastPick,
@@ -64,6 +64,8 @@ export interface WorkbookReader {
    * anchor holds no spill.
    */
   getSpillRange(sheet: string, row: number, col: number): EvalValue;
+  /** Formula text at a cell, if it holds one. */
+  formulaAt(sheet: string, row: number, col: number): string | undefined;
   /**
    * Read a rectangular range. Implementations may exploit sparsity:
    * cells without records are empty unless a spill covers them.
@@ -75,6 +77,28 @@ export interface WorkbookReader {
     endRow: number,
     endCol: number,
   ): RangeValue;
+  /**
+   * Resolve a structured reference to a rectangle, or an error value
+   * (#REF! for unknown table/column or a missing totals row, #VALUE!
+   * for a this-row reference outside the data body).
+   */
+  resolveStructuredRef(
+    table: string | undefined,
+    specifiers: readonly StructuredSpecifier[],
+    columnFrom: string | undefined,
+    columnTo: string | undefined,
+    ctxSheet: string,
+    ctxRow: number,
+    ctxCol: number,
+  ):
+    | {
+        readonly sheet: string;
+        readonly startRow: number;
+        readonly startCol: number;
+        readonly endRow: number;
+        readonly endCol: number;
+      }
+    | CellValue;
 }
 
 export class Evaluator {
@@ -97,8 +121,9 @@ export class Evaluator {
       now,
       random,
       evaluate: (node) => this.evaluate(node, ctx),
-      resolveRef: (node) => this.resolveRef(node, sheet),
+      resolveRef: (node) => this.resolveRef(node, sheet, originRow, originCol),
       readRange: (s, sr, sc, er, ec) => this.readRange(s, sr, sc, er, ec),
+      formulaAt: (s, r, c) => this.reader.formulaAt(s, r, c),
     };
     return ctx;
   }
@@ -106,6 +131,8 @@ export class Evaluator {
   resolveRef(
     node: Node,
     currentSheet: string,
+    originRow: number,
+    originCol: number,
   ):
     | { sheet: string; startRow: number; startCol: number; endRow: number; endCol: number }
     | undefined {
@@ -144,6 +171,18 @@ export class Evaluator {
     }
     if (node.type === "name") {
       return undefined;
+    }
+    if (node.type === "structuredref") {
+      const resolved = this.reader.resolveStructuredRef(
+        node.table,
+        node.specifiers,
+        node.columnFrom,
+        node.columnTo,
+        currentSheet,
+        originRow,
+        originCol,
+      );
+      return "kind" in resolved ? undefined : resolved;
     }
     return undefined;
   }
@@ -196,6 +235,25 @@ export class Evaluator {
       case "name": {
         const v = this.reader.resolveName(node.name);
         return v ?? NAME_ERR;
+      }
+      case "structuredref": {
+        const resolved = this.reader.resolveStructuredRef(
+          node.table,
+          node.specifiers,
+          node.columnFrom,
+          node.columnTo,
+          ctx.sheet,
+          ctx.originRow,
+          ctx.originCol,
+        );
+        if ("kind" in resolved) return resolved;
+        return this.readRange(
+          resolved.sheet,
+          resolved.startRow,
+          resolved.startCol,
+          resolved.endRow,
+          resolved.endCol,
+        );
       }
       case "array": {
         const rows = node.rows.length;
