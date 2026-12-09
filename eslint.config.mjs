@@ -37,8 +37,10 @@ export default tseslint.config(
                 "/**\n * @license\n * Copyright 2026 Scheherazade\n * SPDX-License-Identifier: Apache-2.0\n */";
               return {
                 Program(node) {
-                  const source = context.sourceCode.getText();
-                  if (!source.startsWith(expected)) {
+                  // Tolerate CRLF checkouts: compare the header with
+                  // line endings normalized to LF.
+                  const head = context.sourceCode.getText().slice(0, 512).replace(/\r\n/g, "\n");
+                  if (!head.startsWith(expected)) {
                     context.report({
                       node,
                       message: "File must start with the @license header.",

@@ -31,7 +31,7 @@ import {
 } from "./types";
 
 /** Binary operator dispatch: one handler per {@link BinaryOp}. */
-const BINARY_OPS: Readonly<Record<BinaryOp, (a: CellValue, b: CellValue) => CellValue>> = {
+const BINARY_HANDLERS: Readonly<Record<BinaryOp, (a: CellValue, b: CellValue) => CellValue>> = {
   "+": (a, b) => arithmetic("+", a, b),
   "-": (a, b) => arithmetic("-", a, b),
   "*": (a, b) => arithmetic("*", a, b),
@@ -217,7 +217,7 @@ export class Evaluator {
       case "binary": {
         const leftEval = this.evaluate(node.left, ctx);
         const rightEval = this.evaluate(node.right, ctx);
-        const applyBinary = BINARY_OPS[node.op];
+        const applyBinary = BINARY_HANDLERS[node.op];
         if (leftEval.kind === "range" || rightEval.kind === "range") {
           // Array broadcasting: scalar operands repeat; a length-1 axis
           // repeats; mismatched extents pad with #N/A.

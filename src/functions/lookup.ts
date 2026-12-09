@@ -11,7 +11,9 @@ import {
   toNumber,
 } from "@/engine/coercion";
 import {
+  asRange,
   EMPTY,
+  makeRange,
   NA_ERR,
   num,
   rangeAt,
@@ -153,18 +155,7 @@ export const lookupFunctions: FunctionDef[] = [
       if (!rangeNode || !rowNode) return VALUE_ERR;
       const rangeEval = ctx.evaluate(rangeNode);
       if (rangeEval.kind === "error") return rangeEval;
-      const range: RangeValue =
-        rangeEval.kind === "range"
-          ? rangeEval
-          : {
-              kind: "range",
-              rows: 1,
-              cols: 1,
-              values: [rangeEval],
-              originRow: ctx.originRow,
-              originCol: ctx.originCol,
-              sheet: undefined,
-            };
+      const range: RangeValue = asRange(rangeEval, ctx.originRow, ctx.originCol);
       const rowEval = ctx.evaluate(rowNode);
       const colNode = args[2];
       const colEval: EvalValue = colNode ? ctx.evaluate(colNode) : num(0);
@@ -198,15 +189,7 @@ export const lookupFunctions: FunctionDef[] = [
             values.push(pickOne(broadcastPick(rowEval, r, c), broadcastPick(colEval, r, c)));
           }
         }
-        return {
-          kind: "range",
-          rows,
-          cols,
-          values,
-          originRow: ctx.originRow,
-          originCol: ctx.originCol,
-          sheet: undefined,
-        } satisfies RangeValue;
+        return makeRange(rows, cols, values, ctx.originRow, ctx.originCol);
       }
       const rowV = scalarize(rowEval, ctx.originRow, ctx.originCol);
       const colV = scalarize(colEval, ctx.originRow, ctx.originCol);
@@ -221,26 +204,22 @@ export const lookupFunctions: FunctionDef[] = [
           (range.cols === 1 && range.rows > 1 && c === 0);
         if (!vectorForm) {
           if (r === 0 && c >= 1 && c <= range.cols && range.rows > 1) {
-            return {
-              kind: "range",
-              rows: range.rows,
-              cols: 1,
-              values: range.values.filter((_v, i) => i % range.cols === c - 1),
-              originRow: ctx.originRow,
-              originCol: ctx.originCol,
-              sheet: undefined,
-            } satisfies RangeValue;
+            return makeRange(
+              range.rows,
+              1,
+              range.values.filter((_v, i) => i % range.cols === c - 1),
+              ctx.originRow,
+              ctx.originCol,
+            );
           }
           if (c === 0 && colNode !== undefined && r >= 1 && r <= range.rows && range.cols > 1) {
-            return {
-              kind: "range",
-              rows: 1,
-              cols: range.cols,
-              values: range.values.slice((r - 1) * range.cols, r * range.cols),
-              originRow: ctx.originRow,
-              originCol: ctx.originCol,
-              sheet: undefined,
-            } satisfies RangeValue;
+            return makeRange(
+              1,
+              range.cols,
+              range.values.slice((r - 1) * range.cols, r * range.cols),
+              ctx.originRow,
+              ctx.originCol,
+            );
           }
         }
       }
@@ -258,18 +237,7 @@ export const lookupFunctions: FunctionDef[] = [
       if (target.kind === "error") return target;
       const rangeEval = ctx.evaluate(rangeNode);
       if (rangeEval.kind === "error") return rangeEval;
-      const range: RangeValue =
-        rangeEval.kind === "range"
-          ? rangeEval
-          : {
-              kind: "range",
-              rows: 1,
-              cols: 1,
-              values: [rangeEval],
-              originRow: ctx.originRow,
-              originCol: ctx.originCol,
-              sheet: undefined,
-            };
+      const range: RangeValue = asRange(rangeEval, ctx.originRow, ctx.originCol);
       let type = 1;
       if (typeNode && typeNode.type !== "missing") {
         const tv = scalarize(ctx.evaluate(typeNode), ctx.originRow, ctx.originCol);

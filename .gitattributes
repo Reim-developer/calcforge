@@ -1,0 +1,5 @@
+# LF line endings everywhere: the lint header rule and Prettier
+# (endOfLine: lf) assume LF, and Windows checkouts otherwise
+# rewrite text files to CRLF.
+* text=auto eol=lf
+*.xlsx binary

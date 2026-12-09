@@ -23,6 +23,7 @@
 import {
   broadcastPick,
   broadcastShape,
+  collectNumbers,
   scalarize,
   toBoolean,
   toNumber,
@@ -31,7 +32,9 @@ import {
 import type { Node } from "@/parser/ast";
 import { sharedInterner } from "@/parser/interner";
 import {
+  asRange,
   EMPTY,
+  makeRange,
   NAME_ERR,
   VALUE_ERR,
   type CellValue,
@@ -39,7 +42,17 @@ import {
   type RangeValue,
 } from "@/engine/types";
 
-export type ArgKind = "number" | "string" | "boolean" | "value" | "range" | "any" | "numbers";
+export const ARG_KINDS = [
+  "number",
+  "string",
+  "boolean",
+  "value",
+  "range",
+  "any",
+  "numbers",
+] as const;
+
+export type ArgKind = (typeof ARG_KINDS)[number];
 
 export type ArgValue<K extends ArgKind> = K extends "number"
   ? number
@@ -128,8 +141,7 @@ export function defineFunction<
   V extends ArgKind | undefined = undefined,
 >(spec: SpecBase<S> & { readonly variadic?: V; readonly impl: Impl<S, V> }): FunctionDef {
   const kinds = spec.args;
-  const minArgs = spec.minArgs ?? kinds.length;
-  const maxArgs = spec.variadic ? Number.POSITIVE_INFINITY : kinds.length;
+  const { minArgs, maxArgs } = specArity(spec);
   return {
     name: spec.name.toUpperCase(),
     minArgs,
@@ -153,15 +165,8 @@ export function defineFunction<
         }
       }
       if (liftIndices.length === 0) {
-        const values: unknown[] = [];
-        for (let i = 0; i < evaluated.length; i += 1) {
-          const converted = convertFromEval(ctx, evaluated[i] ?? EMPTY, kindAt(i));
-          if (isCellError(converted)) return converted;
-          values.push(converted);
-        }
-        for (let i = evaluated.length; i < kinds.length; i += 1) {
-          values.push(missingValue(kinds[i] ?? "any"));
-        }
+        const values = convertArgs(ctx, evaluated, kinds, spec.variadic);
+        if (isCellError(values)) return values;
         return impl(ctx, ...values);
       }
       const shape = broadcastShape(liftIndices.map((i) => evaluated[i] ?? EMPTY));
@@ -200,17 +205,40 @@ export function defineFunction<
           values.push(impl(ctx, ...args));
         }
       }
-      return {
-        kind: "range",
-        rows: shape.rows,
-        cols: shape.cols,
-        values,
-        originRow: ctx.originRow,
-        originCol: ctx.originCol,
-        sheet: undefined,
-      } satisfies RangeValue;
+      return makeRange(shape.rows, shape.cols, values, ctx.originRow, ctx.originCol);
     },
   };
+}
+
+function specArity(spec: SpecBase<readonly ArgKind[]>): { minArgs: number; maxArgs: number } {
+  return {
+    minArgs: spec.minArgs ?? spec.args.length,
+    maxArgs: spec.variadic ? Number.POSITIVE_INFINITY : spec.args.length,
+  };
+}
+
+/**
+ * Convert evaluated arguments per their declared kinds, padding
+ * omitted trailing arguments with their missing values. Returns the
+ * first conversion error instead of the argument list.
+ */
+function convertArgs(
+  ctx: EvalContext,
+  evaluated: readonly EvalValue[],
+  kinds: readonly ArgKind[],
+  variadic: ArgKind | undefined,
+): unknown[] | CellValue {
+  const values: unknown[] = [];
+  for (let i = 0; i < evaluated.length; i += 1) {
+    const kind = (i < kinds.length ? kinds[i] : variadic) ?? "any";
+    const converted = convertFromEval(ctx, evaluated[i] ?? EMPTY, kind);
+    if (isCellError(converted)) return converted;
+    values.push(converted);
+  }
+  for (let i = evaluated.length; i < kinds.length; i += 1) {
+    values.push(missingValue(kinds[i] ?? "any"));
+  }
+  return values;
 }
 
 function isScalarKind(kind: ArgKind): boolean {
@@ -259,8 +287,7 @@ export function defineArrayFunction<
   },
 ): FunctionDef {
   const kinds = spec.args;
-  const minArgs = spec.minArgs ?? kinds.length;
-  const maxArgs = spec.variadic ? Number.POSITIVE_INFINITY : kinds.length;
+  const { minArgs, maxArgs } = specArity(spec);
   return {
     name: spec.name.toUpperCase(),
     minArgs,
@@ -268,17 +295,11 @@ export function defineArrayFunction<
     volatile: spec.volatile ?? false,
     invoke: (ctx, argNodes) => {
       if (argNodes.length < minArgs || argNodes.length > maxArgs) return VALUE_ERR;
-      const values: unknown[] = [];
-      for (let i = 0; i < argNodes.length; i += 1) {
-        const kind = (i < kinds.length ? kinds[i] : spec.variadic) ?? "any";
-        const node = argNodes[i] ?? { type: "missing" as const };
-        const converted = convertArg(ctx, node, kind);
-        if (isCellError(converted)) return converted;
-        values.push(converted);
-      }
-      for (let i = argNodes.length; i < kinds.length; i += 1) {
-        values.push(missingValue(kinds[i] ?? "any"));
-      }
+      const evaluated: EvalValue[] = argNodes.map((node) =>
+        node.type === "missing" ? EMPTY : ctx.evaluate(node),
+      );
+      const values = convertArgs(ctx, evaluated, kinds, spec.variadic);
+      if (isCellError(values)) return values;
       const impl = spec.impl as (ctx: EvalContext, ...args: unknown[]) => EvalValue;
       return impl(ctx, ...values);
     },
@@ -319,15 +340,7 @@ function missingValue(kind: ArgKind): unknown {
     case "boolean":
       return false;
     case "range":
-      return {
-        kind: "range",
-        rows: 1,
-        cols: 1,
-        values: [EMPTY],
-        originRow: 1,
-        originCol: 1,
-        sheet: undefined,
-      } satisfies RangeValue;
+      return makeRange(1, 1, [EMPTY], 1, 1);
     case "numbers":
       return [];
     case "value":
@@ -337,61 +350,21 @@ function missingValue(kind: ArgKind): unknown {
   }
 }
 
-function convertArg(ctx: EvalContext, node: Node, kind: ArgKind): unknown {
-  if (node.type === "missing") return missingValue(kind);
-  return convertFromEval(ctx, ctx.evaluate(node), kind);
-}
-
 function convertFromEval(ctx: EvalContext, evaluated: EvalValue, kind: ArgKind): unknown {
   switch (kind) {
     case "any":
       return evaluated;
     case "range": {
-      if (evaluated.kind === "range") return evaluated;
       if (evaluated.kind === "error") return evaluated;
-      return {
-        kind: "range",
-        rows: 1,
-        cols: 1,
-        values: [evaluated],
-        originRow: ctx.originRow,
-        originCol: ctx.originCol,
-        sheet: undefined,
-      } satisfies RangeValue;
+      return asRange(evaluated, ctx.originRow, ctx.originCol);
     }
-    case "numbers": {
-      if (evaluated.kind === "range") {
-        const out: number[] = [];
-        for (const v of evaluated.values) {
-          if (v.kind === "error") return v;
-          if (v.kind === "number") out.push(v.value);
-        }
-        return out;
-      }
-      if (evaluated.kind === "error") return evaluated;
-      if (evaluated.kind === "number") return [evaluated.value];
-      if (evaluated.kind === "empty") return [];
-      const n = toNumber(evaluated);
-      return n.kind === "number" ? [n.value] : n;
-    }
-    case "value": {
-      return scalarize(evaluated, ctx.originRow, ctx.originCol);
-    }
-    case "number": {
-      const s = scalarize(evaluated, ctx.originRow, ctx.originCol);
-      const n = toNumber(s);
-      return n.kind === "number" ? n.value : n;
-    }
-    case "string": {
-      const s = scalarize(evaluated, ctx.originRow, ctx.originCol);
-      const t = toText(s);
-      return t.kind === "string" ? t.value : t;
-    }
-    case "boolean": {
-      const s = scalarize(evaluated, ctx.originRow, ctx.originCol);
-      const b = toBoolean(s);
-      return b.kind === "boolean" ? b.value : b;
-    }
+    case "numbers":
+      return collectNumbers([evaluated]);
+    case "value":
+    case "number":
+    case "string":
+    case "boolean":
+      return convertScalar(scalarize(evaluated, ctx.originRow, ctx.originCol), kind);
   }
 }
 

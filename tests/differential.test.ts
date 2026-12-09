@@ -305,6 +305,14 @@ describe("spec-derived dynamic-array cases (Excel semantics)", () => {
     return out;
   }
 
+  it("direct text arguments coerce as numbers in aggregates", () => {
+    const wb = base();
+    wb.setFormula("Sheet1", "D1", 'AVERAGE("50%")');
+    expect(describeValue(wb.getValue("Sheet1", "D1"))).toBe("0.5");
+    wb.setFormula("Sheet1", "D2", 'SUM("50%",1)');
+    expect(describeValue(wb.getValue("Sheet1", "D2"))).toBe("1.5");
+  });
+
   it("FILTER keeps rows whose include element is TRUE", () => {
     const wb = base();
     wb.setFormula("Sheet1", "D1", "FILTER(B1:B4,A1:A4>1)");

@@ -13,6 +13,7 @@ import {
 import {
   bool,
   EMPTY,
+  makeRange,
   NA_ERR,
   VALUE_ERR,
   type CellValue,
@@ -27,18 +28,6 @@ function evalScalar(ctx: EvalContext, node: Parameters<EvalContext["evaluate"]>[
 
 function isArray(v: EvalValue): boolean {
   return v.kind === "range" && v.rows * v.cols > 1;
-}
-
-function makeRange(ctx: EvalContext, rows: number, cols: number, values: CellValue[]): RangeValue {
-  return {
-    kind: "range",
-    rows,
-    cols,
-    values,
-    originRow: ctx.originRow,
-    originCol: ctx.originCol,
-    sheet: undefined,
-  };
 }
 
 /**
@@ -57,7 +46,42 @@ function broadcastMap(
       values.push(pick(operands.map((v) => broadcastPick(v, r, c))));
     }
   }
-  return makeRange(ctx, rows, cols, values);
+  return makeRange(rows, cols, values, ctx.originRow, ctx.originCol);
+}
+
+/**
+ * Aggregate logical functions (AND/OR/XOR): fold every logical value
+ * in the arguments, ignoring empty cells and text inside ranges.
+ * `combine` folds one boolean into the accumulator.
+ */
+function logicalAggregate(
+  name: string,
+  initial: boolean,
+  combine: (acc: boolean, value: boolean) => boolean,
+): FunctionDef {
+  return defineFunction({
+    name,
+    args: [] as const,
+    variadic: "any",
+    impl: (_ctx, ...args) => {
+      let saw = false;
+      let result = initial;
+      for (const a of args) {
+        const values = a.kind === "range" ? a.values : [a];
+        for (const v of values) {
+          if (v.kind === "error") return v;
+          if (v.kind === "empty") continue;
+          if (a.kind === "range" && v.kind === "string") continue;
+          const b = toBoolean(v);
+          if (b.kind === "error") return b;
+          saw = true;
+          if (b.kind === "boolean") result = combine(result, b.value);
+        }
+      }
+      if (!saw) return VALUE_ERR;
+      return bool(result);
+    },
+  });
 }
 
 export const logicalFunctions: FunctionDef[] = [
@@ -258,75 +282,9 @@ export const logicalFunctions: FunctionDef[] = [
       );
     },
   }),
-  defineFunction({
-    name: "AND",
-    args: [] as const,
-    variadic: "any",
-    impl: (_ctx, ...args) => {
-      let saw = false;
-      let result = true;
-      for (const a of args) {
-        const values = a.kind === "range" ? a.values : [a];
-        for (const v of values) {
-          if (v.kind === "error") return v;
-          if (v.kind === "empty") continue;
-          if (a.kind === "range" && v.kind === "string") continue;
-          const b = toBoolean(v);
-          if (b.kind === "error") return b;
-          saw = true;
-          if (b.kind === "boolean" && !b.value) result = false;
-        }
-      }
-      if (!saw) return VALUE_ERR;
-      return bool(result);
-    },
-  }),
-  defineFunction({
-    name: "OR",
-    args: [] as const,
-    variadic: "any",
-    impl: (_ctx, ...args) => {
-      let saw = false;
-      let result = false;
-      for (const a of args) {
-        const values = a.kind === "range" ? a.values : [a];
-        for (const v of values) {
-          if (v.kind === "error") return v;
-          if (v.kind === "empty") continue;
-          if (a.kind === "range" && v.kind === "string") continue;
-          const b = toBoolean(v);
-          if (b.kind === "error") return b;
-          saw = true;
-          if (b.kind === "boolean" && b.value) result = true;
-        }
-      }
-      if (!saw) return VALUE_ERR;
-      return bool(result);
-    },
-  }),
-  defineFunction({
-    name: "XOR",
-    args: [] as const,
-    variadic: "any",
-    impl: (_ctx, ...args) => {
-      let saw = false;
-      let count = 0;
-      for (const a of args) {
-        const values = a.kind === "range" ? a.values : [a];
-        for (const v of values) {
-          if (v.kind === "error") return v;
-          if (v.kind === "empty") continue;
-          if (a.kind === "range" && v.kind === "string") continue;
-          const b = toBoolean(v);
-          if (b.kind === "error") return b;
-          saw = true;
-          if (b.kind === "boolean" && b.value) count += 1;
-        }
-      }
-      if (!saw) return VALUE_ERR;
-      return bool(count % 2 === 1);
-    },
-  }),
+  logicalAggregate("AND", true, (acc, b) => acc && b),
+  logicalAggregate("OR", false, (acc, b) => acc || b),
+  logicalAggregate("XOR", false, (acc, b) => acc !== b),
   defineFunction({
     name: "NOT",
     args: ["boolean"] as const,

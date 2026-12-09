@@ -3,7 +3,7 @@
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@formulajs/formulajs": "^4.6.1",
-    "@types/node": "^22.0.0",
+    "@types/node": "^26.6.11",
     "eslint": "^10.16.0",
     "eslint-config-prettier": "^10.2.0",
     "fast-formula-parser": "^1.0.19",

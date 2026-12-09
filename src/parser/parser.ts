@@ -32,7 +32,7 @@ import {
 } from "./address";
 import type { BinaryOp, Node } from "./ast";
 import { sharedInterner } from "./interner";
-import { bool, err, num, str, type CellValue } from "@/engine/types";
+import { bool, err, isErrorCode, num, str, type CellValue } from "@/engine/types";
 
 export class FormulaParseError extends Error {
   readonly position: number;
@@ -741,28 +741,10 @@ class Parser {
 }
 
 function errorLiteral(text: string): CellValue | undefined {
-  switch (text.toUpperCase()) {
-    case "#DIV/0!":
-      return err("#DIV/0!");
-    case "#VALUE!":
-      return err("#VALUE!");
-    case "#REF!":
-      return err("#REF!");
-    case "#NAME?":
-      return err("#NAME?");
-    case "#NUM!":
-      return err("#NUM!");
-    case "#N/A":
-      return err("#N/A");
-    case "#NULL!":
-      return err("#NULL!");
-    case "#SPILL!":
-      return err("#SPILL!");
-    case "#CALC!":
-      return err("#CALC!");
-    default:
-      return undefined;
-  }
+  const upper = text.toUpperCase();
+  // #CYCLE! is calcforge's own cycle value, not an Excel error
+  // literal, so it is not accepted in formula text.
+  return isErrorCode(upper) && upper !== "#CYCLE!" ? err(upper) : undefined;
 }
 
 /**
