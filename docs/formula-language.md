@@ -22,7 +22,8 @@ A formula is an expression. The leading `=` is optional in
 | Name           | `TaxRate`                | Defined name or function name             |
 
 Whitespace is insignificant outside string literals and quoted
-sheet names.
+sheet names, except between two reference operands, where it is
+the intersection operator (section 2.5).
 
 ## 2. References
 
@@ -74,9 +75,83 @@ Excel Table regions. Structured references are specified in
 
 ### 2.5 Reference operators
 
-The range operator `:` forms a rectangle between two references.
-The intersection (space) and union (`,`) reference operators are
-not supported; formulas using them evaluate to `#NAME?`.
+Three operators combine references. They bind tighter than every
+other operator (section 3).
+
+| Operator     | Syntax          | Meaning                                                          |
+| ------------ | --------------- | ---------------------------------------------------------------- |
+| Range        | `A1:B2`         | The rectangle between two references                             |
+| Intersection | `A1:B5 B3:D4`   | The overlapping rectangle of two references                      |
+| Union        | `(A1:A3,C1:C3)` | The areas of two or more references, as one multi-area reference |
+
+The intersection operator is whitespace between two reference
+operands. Its result is the overlap of the two rectangles; an
+empty overlap evaluates to `#NULL!`. Intersection distributes over
+union operands: `(A1:A3,B1:B3) A2:B2` intersects each union area
+with `A2:B2` and unions the overlaps. Intersection operands may be
+any reference form, including structured references, spill ranges,
+and calls to INDIRECT, OFFSET, or INDEX.
+
+The union operator is a comma inside parentheses. Parentheses
+disambiguate union commas from argument commas: in
+`SUM((A1:A3,C1:C3))` the inner commas form one union argument,
+while `SUM(A1:A3,C1:C3)` passes two arguments. Union operands
+must be references; a non-reference operand is a parse error.
+Nested unions flatten. The `~` operator is accepted as a union
+alias for compatibility with LibreOffice-written files.
+
+A union evaluates to its areas stacked vertically into one array;
+areas narrower than the widest area are padded with empty cells.
+Aggregates operate over the stack. A union used where a single
+scalar is required (arithmetic, comparison, concatenation, unary
+operators, scalar function arguments) evaluates to `#VALUE!`.
+INDEX selects one area of a union with its fourth argument,
+`area_num` (section 2.7).
+
+```ts
+sheet.setFormula("E1", "=SUM(A1:B3 B2:B3)"); // overlap only
+sheet.setFormula("E2", "=SUM((A1:A3,C1:C3))"); // both areas
+sheet.setFormula("E3", "=INDEX((A1:A3,C1:C3),2,1,2)"); // C2
+```
+
+### 2.6 INDIRECT and OFFSET
+
+INDIRECT and OFFSET produce references at evaluation time. Both
+are volatile (section 4.1).
+
+`INDIRECT(ref_text, a1?)` parses `ref_text` as a reference and
+evaluates it. The text may be an A1 reference, a range, a
+sheet-qualified reference, a defined name, a table name (its data
+body), or a reference-operator expression. With `a1` FALSE the
+text must use R1C1 notation (section 2.2); A1 text in R1C1 mode
+is invalid. Text that does not denote a reference evaluates to
+`#REF!`.
+
+`OFFSET(reference, rows, cols, height?, width?)` returns the
+reference shifted by `rows` and `cols` from the top-left corner
+of `reference`, resized to `height` by `width` (default: the size
+of `reference`). The result is a reference: it spills in array
+context and feeds aggregates as a range. A result that leaves the
+sheet bounds, or a non-positive height or width, evaluates to
+`#REF!`.
+
+`INDEX(reference, row_num, column_num?, area_num?)` returns the
+cell, row, or column at the given position. A zero row or column
+number selects a whole column or row. For a multi-area reference,
+`area_num` selects the area first; omitting `area_num` for a
+multi-area reference evaluates to `#VALUE!`, and an out-of-range
+area evaluates to `#REF!`.
+
+### 2.7 Reference dependency rules
+
+Every reference in a formula is a precedent of the formula cell,
+including references formed by the operators of section 2.5. The
+target resolved by INDIRECT, and the rectangle computed by
+OFFSET, become precedents after each evaluation and replace the
+precedents of the previous evaluation: editing the resolved
+target dirties the cell, and editing a target the text no longer
+names does not. A cycle through INDIRECT evaluates to `#CYCLE!`,
+as with static references.
 
 ## 3. Operators and precedence
 
@@ -85,13 +160,14 @@ Operators bind from tightest to loosest:
 | Precedence | Operators                       | Notes                                        |
 | ---------- | ------------------------------- | -------------------------------------------- |
 | 1          | references, `#` spill range     |                                              |
-| 2          | unary `-`, unary `+`            | Binds tighter than `^`: `-2^2` is 4          |
-| 3          | `%` (postfix percent)           | `50%` is 0.5                                 |
-| 4          | `^`                             | Left-associative, as in Excel: `2^3^2` is 64 |
-| 5          | `*`, `/`                        |                                              |
-| 6          | `+`, `-`                        |                                              |
-| 7          | `&`                             | Concatenation                                |
-| 8          | `=`, `<>`, `<`, `<=`, `>`, `>=` | Comparison                                   |
+| 2          | intersection, union             | Section 2.5                                  |
+| 3          | unary `-`, unary `+`            | Binds tighter than `^`: `-2^2` is 4          |
+| 4          | `%` (postfix percent)           | `50%` is 0.5                                 |
+| 5          | `^`                             | Left-associative, as in Excel: `2^3^2` is 64 |
+| 6          | `*`, `/`                        |                                              |
+| 7          | `+`, `-`                        |                                              |
+| 8          | `&`                             | Concatenation                                |
+| 9          | `=`, `<>`, `<`, `<=`, `>`, `>=` | Comparison                                   |
 
 ## 4. Evaluation
 
@@ -110,6 +186,35 @@ Operations producing NaN or infinity yield `#NUM!`. A formula that
 fails to parse yields `#NAME?`. An unknown function name yields
 `#NAME?`. A circular reference yields `#CYCLE!` in every cell of
 the cycle.
+
+### 4.1 Volatile functions and recalculation
+
+A volatile function returns a value that can change without any
+cell changing: NOW, TODAY, RAND, RANDBETWEEN, RANDARRAY, INDIRECT,
+and OFFSET. Custom functions declare volatility in their registry
+definition ([api.md](api.md)).
+
+The recalculation policy is:
+
+1. A cell whose formula contains a volatile function is
+   volatile-affected. A cell that depends on a volatile-affected
+   cell, directly or transitively, is also volatile-affected.
+2. When volatile recalculation is enabled (the default), every
+   volatile-affected cell is dirty after any workbook change and
+   at the start of every `recalculate()` pass. Reading a dirty
+   cell evaluates it.
+3. Cells that are not volatile-affected keep incremental
+   behavior: they re-evaluate only when a precedent changes.
+4. With `volatileRecalc: false`, rule 2 does not apply. Volatile
+   cells then re-evaluate only when a precedent changes, like any
+   other cell. The INDIRECT and OFFSET dependency rules of
+   section 2.7 apply in both modes.
+
+NOW and TODAY read the workbook clock, and the RAND family reads
+the workbook random source. Both are injectable through
+`WorkbookOptions` ([api.md](api.md)); the defaults are the system
+clock and `Math.random`. See
+[examples/volatile.ts](../examples/volatile.ts).
 
 ## 5. Coercion
 

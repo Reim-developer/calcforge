@@ -42,9 +42,13 @@ sheet.getNumber("A3"); // 30
 
 Formulas use Excel syntax: A1 and R1C1 references, ranges, sheet-qualified
 references, 3D sheet-span references (`Jan:Mar!A1`), structured
-references (`Sales[Qty]`), array constants, dynamic arrays with spilling
-and the spill-range operator (`A1#`), and the 152-function library
-catalogued in [docs/functions.md](docs/functions.md). Errors are values
+references (`Sales[Qty]`), intersection and union reference operators,
+array constants, dynamic arrays with spilling
+and the spill-range operator (`A1#`), and the 153-function library
+catalogued in [docs/functions.md](docs/functions.md). Volatile functions
+(INDIRECT, OFFSET, NOW, TODAY, the RAND family) follow the recalculation
+policy specified in [docs/formula-language.md](docs/formula-language.md)
+section 4.1, with an injectable clock and random source. Errors are values
 (`#DIV/0!`, `#VALUE!`, `#REF!`, `#NAME?`, `#NUM!`, `#N/A`, `#NULL!`,
 `#CYCLE!`, `#SPILL!`, `#CALC!`), never thrown exceptions. Workbooks
 round-trip through XLSX: `workbookFromXlsx` reads and `workbookToXlsx`

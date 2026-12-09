@@ -1,5 +1,47 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- INDIRECT: resolves A1 or R1C1 reference text (sheet-qualified
+  references, ranges, defined names, table names) at evaluation
+  time; invalid text evaluates to `#REF!`. The function library
+  now totals 153 functions.
+- Intersection (space) and union (comma in parentheses) reference
+  operators. Empty intersections evaluate to `#NULL!`; unions
+  stack their areas and feed aggregates; INDEX selects a union
+  area with `area_num`. The union operator written by LibreOffice
+  XLSX export (`~`) is accepted.
+- Volatile recalculation policy: cells containing volatile
+  functions (NOW, TODAY, RAND, RANDBETWEEN, RANDARRAY, INDIRECT,
+  OFFSET), and their transitive dependents, re-evaluate on every
+  recalculation pass and after every workbook change.
+  `WorkbookOptions.volatileRecalc: false` restores purely
+  dependency-driven recalculation. INDIRECT and OFFSET targets
+  become real precedents and are re-derived after each
+  evaluation, so re-targeting leaves no stale dependencies.
+- Public exports `UnaryOp`, `ERROR_CODES`, `isErrorCode`,
+  `RangeArea`, and `ResolvedRef`, completing types already
+  referenced by the public surface.
+
+### Changed
+
+- OFFSET is volatile and returns its range: `SUM(OFFSET(...))`
+  sums the whole rectangle and OFFSET results spill. Results
+  outside the sheet bounds evaluate to `#REF!`.
+- `defineName` re-evaluates formulas that reference the name.
+
+### Removed
+
+- Leaked internal helpers are no longer exported from the package
+  root: `compareValues`, `numberToText`, `parseNumberText`,
+  `scalarize`, `toBoolean`, `toNumber`, `toText`, `Interner`,
+  `sharedInterner`, `assertNever`, `rangeAt`, `toCellValue`,
+  `inflate`, `unzip`, and `ZipEntry`. `ZipError` remains public.
+  The public API is the package-root export set (92 names);
+  anything else is internal. See docs/api.md section 8.
+
 ## 0.3.0 - 2026-12-10
 
 ### Added

@@ -69,7 +69,8 @@ class Workbook {
 
 `WorkbookOptions` accepts `now` (clock source for volatile date/time
 functions), `random` (random source in [0, 1) for the RAND family),
-and `functions` (a `FunctionRegistry`; defaults to `defaultRegistry()`).
+`volatileRecalc` (volatile recalculation policy, section 4), and
+`functions` (a `FunctionRegistry`; defaults to `defaultRegistry()`).
 
 Addresses are A1 strings (`"B3"`) or branded `CellAddress` values
 built by `cellAddress(row, col)`, `coordOf`, or `parseA1`. Rows and
@@ -112,24 +113,35 @@ class Sheet {
 
 `getNumber`, `getString`, and `getBoolean` return the cell value
 when it has the named kind and `undefined` otherwise; they do not
-coerce. Use `getValue` when the error code matters, and the coercion
-helpers `toNumber`, `toText`, and `toBoolean` when formula coercion
-rules ([formula-language.md](formula-language.md) section 5) are
-wanted.
+coerce. Use `getValue` when the error code matters. Formula
+coercion rules are specified in
+[formula-language.md](formula-language.md) section 5.
 
 ## 4. Recalculation
 
 The workbook maintains a dependency graph over cell, range, spill,
 3D, and structured references. Writing a cell re-evaluates only its
-transitive dependents. `recalculate()` marks every formula cell
-dirty and re-evaluates on next read. Volatile functions (NOW, TODAY,
-RAND, RANDBETWEEN, RANDARRAY, OFFSET) re-evaluate on every read of
-their cell. Circular references evaluate to `#CYCLE!`; evaluation
-always terminates.
+transitive dependents; reading a clean cell returns its cached
+value.
+
+Volatile functions (NOW, TODAY, RAND, RANDBETWEEN, RANDARRAY,
+INDIRECT, OFFSET) follow the policy of
+[formula-language.md](formula-language.md) section 4.1: a cell
+whose formula contains a volatile function, and every cell that
+depends on it transitively, is dirty after any workbook change
+and at the start of every `recalculate()` pass, so it
+re-evaluates on next read. `WorkbookOptions.volatileRecalc`
+(default true) disables this rule; with false, volatile cells
+re-evaluate only when a precedent changes. The targets resolved
+by INDIRECT and OFFSET are precedents in both modes and are
+re-derived after each evaluation.
+
+Circular references evaluate to `#CYCLE!`; evaluation always
+terminates.
 
 ## 5. Function registry
 
-`defaultRegistry()` returns a registry with the 152 built-in
+`defaultRegistry()` returns a registry with the 153 built-in
 functions catalogued in [functions.md](functions.md). Custom
 functions are defined with `defineFunction`, `defineLazyFunction`,
 or `defineArrayFunction` and registered into a registry passed as
@@ -183,3 +195,19 @@ limitations are specified in [xlsx.md](xlsx.md).
 
 Runnable examples are in [examples/](../examples/); each example
 asserts its expected output and runs in the test suite.
+
+## 8. API stability
+
+The public API is exactly the set of names exported from the
+package root (`calcforge`). It has two layers:
+
+| Layer     | Contents                                                                                                                                                                                  |
+| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Primary   | `Workbook`, `Sheet`, `WorkbookBuilder`, `WorkbookOptions`, the value model (`CellValue`, `EvalValue`, `RangeValue`, error values and codes), tables, XLSX input and output                |
+| Low-level | Formula parser and AST (`parseFormula`, `Node`, `collectPrecedents`), `Evaluator` and `WorkbookReader`, address utilities, the function registry and definition helpers, date conversions |
+
+Anything not exported from the package root is internal and may
+change or disappear in any release. Internal modules are not
+reachable through the package exports map. Within the 0.x series,
+public API removals are recorded in the changelog under a Removed
+heading; the 1.0.0 release freezes both layers.

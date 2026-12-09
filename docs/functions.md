@@ -1,11 +1,15 @@
 # Function catalog
 
-calcforge implements 152 Excel-compatible functions. Signatures
+calcforge implements 153 Excel-compatible functions. Signatures
 below use Excel conventions: `name(required, [optional], ...)`
 where `...` accepts further arguments of the same kind. Unknown
 function names evaluate to `#NAME?`. Custom functions are covered
 in [api.md](api.md) section 5. Array-returning functions are
 specified in [dynamic-arrays.md](dynamic-arrays.md) section 5.
+
+Functions marked "(volatile)" re-evaluate on every recalculation
+pass, together with their dependents; the policy is specified in
+[formula-language.md](formula-language.md) section 4.1.
 
 Coverage statement: the catalog covers the math, statistical,
 logical, text, lookup, date/time, information, and dynamic-array
@@ -142,19 +146,20 @@ month and weekday names), and quoted literals.
 
 ## Lookup and reference
 
-| Function                                                                                         | Description                                  |
-| ------------------------------------------------------------------------------------------------ | -------------------------------------------- |
-| `COLUMN([reference])`                                                                            | Column number of a reference                 |
-| `COLUMNS(array)`                                                                                 | Column count                                 |
-| `HLOOKUP(lookup_value, table_array, row_index_num, [range_lookup])`                              | Horizontal lookup                            |
-| `INDEX(array, row_num, [column_num])`                                                            | Element, row, or column of an array          |
-| `LOOKUP(lookup_value, lookup_vector, [result_vector])`                                           | Vector lookup                                |
-| `MATCH(lookup_value, lookup_array, [match_type])`                                                | Position of a match                          |
-| `OFFSET(reference, rows, cols, [height], [width])`                                               | Shifted reference (volatile)                 |
-| `ROW([reference])`                                                                               | Row number of a reference                    |
-| `ROWS(array)`                                                                                    | Row count                                    |
-| `VLOOKUP(lookup_value, table_array, col_index_num, [range_lookup])`                              | Vertical lookup                              |
-| `XLOOKUP(lookup_value, lookup_array, return_array, [if_not_found], [match_mode], [search_mode])` | Exact/wildcard lookup with direction control |
+| Function                                                                                         | Description                                              |
+| ------------------------------------------------------------------------------------------------ | -------------------------------------------------------- |
+| `COLUMN([reference])`                                                                            | Column number of a reference                             |
+| `COLUMNS(array)`                                                                                 | Column count                                             |
+| `HLOOKUP(lookup_value, table_array, row_index_num, [range_lookup])`                              | Horizontal lookup                                        |
+| `INDEX(array, row_num, [column_num], [area_num])`                                                | Element, row, or column; `area_num` selects a union area |
+| `INDIRECT(ref_text, [a1])`                                                                       | Reference named by text (volatile)                       |
+| `LOOKUP(lookup_value, lookup_vector, [result_vector])`                                           | Vector lookup                                            |
+| `MATCH(lookup_value, lookup_array, [match_type])`                                                | Position of a match                                      |
+| `OFFSET(reference, rows, cols, [height], [width])`                                               | Shifted reference (volatile)                             |
+| `ROW([reference])`                                                                               | Row number of a reference                                |
+| `ROWS(array)`                                                                                    | Row count                                                |
+| `VLOOKUP(lookup_value, table_array, col_index_num, [range_lookup])`                              | Vertical lookup                                          |
+| `XLOOKUP(lookup_value, lookup_array, return_array, [if_not_found], [match_mode], [search_mode])` | Exact/wildcard lookup with direction control             |
 
 ## Date and time
 
