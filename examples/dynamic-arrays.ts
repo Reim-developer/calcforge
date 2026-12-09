@@ -28,8 +28,9 @@ export function run(): string[] {
   check(sheet.getString("D1"), "Widget", "D1 is Widget");
   check(sheet.getNumber("E1"), 120, "E1 is 120");
 
-  // The spill reference tracks the spill as inputs change.
-  sheet.setFormula("D4", "SUM(E1#)");
+  // The spill reference tracks the spill as inputs change. INDEX with
+  // a zero row returns the whole units column of the spill range.
+  sheet.setFormula("D4", "SUM(INDEX(D1#,0,2))");
   lines.push(`Units in spill: ${sheet.getNumber("D4")}`);
   check(sheet.getNumber("D4"), 200, "spill sum is 200");
   sheet.setCell("B2", 200);
