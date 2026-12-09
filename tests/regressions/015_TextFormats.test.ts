@@ -35,9 +35,7 @@ describe("regression 015: TEXT formats", () => {
   it("minutes versus month, AM/PM, and elapsed time", () => {
     expect(text('=TEXT(TIME(13,5,9),"hh:mm:ss")')).toBe("13:05:09");
     expect(text('=TEXT(TIME(13,5,9),"h:mm AM/PM")')).toBe("1:05 PM");
-    expect(text('=TEXT(DATE(2026,1,15)+TIME(13,5,9),"yyyy-mm-dd hh:mm")')).toBe(
-      "2026-01-15 13:05",
-    );
+    expect(text('=TEXT(DATE(2026,1,15)+TIME(13,5,9),"yyyy-mm-dd hh:mm")')).toBe("2026-01-15 13:05");
     expect(text('=TEXT(1.5,"[h]:mm")')).toBe("36:00");
   });
 
