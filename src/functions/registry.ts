@@ -29,7 +29,7 @@ import {
   toNumber,
   toText,
 } from "@/engine/coercion";
-import type { Node } from "@/parser/ast";
+import type { Node, Precedents } from "@/parser/ast";
 import { sharedInterner } from "@/parser/interner";
 import {
   asRange,
@@ -103,6 +103,14 @@ export interface EvalContext {
   ) => RangeValue;
   /** Formula text at a cell, if it holds one (SUBTOTAL nesting rule). */
   readonly formulaAt: (sheet: string, row: number, col: number) => string | undefined;
+  /**
+   * Register precedents resolved at evaluation time (INDIRECT, OFFSET).
+   * The engine replaces the cell's dynamic precedents with the union of
+   * registrations from its latest evaluation, so dependency tracking
+   * follows the resolved target. Provided by the engine; custom
+   * contexts may omit it.
+   */
+  readonly noteDynamicPrecedents?: (precedents: Precedents) => void;
 }
 
 export interface FunctionDef {

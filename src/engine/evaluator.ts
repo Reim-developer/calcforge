@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 import { normalizeRange, type RangeCoord } from "@/parser/address";
-import type { BinaryOp, Node, StructuredSpecifier } from "@/parser/ast";
+import type { BinaryOp, Node, Precedents, StructuredSpecifier } from "@/parser/ast";
 import {
   arithmetic,
   broadcastPick,
@@ -102,10 +102,27 @@ export interface WorkbookReader {
 }
 
 export class Evaluator {
+  /** Stack of dynamic-precedent collectors, one per cell evaluation. */
+  private readonly dynamicStack: Precedents[][] = [];
+
   constructor(
     private readonly reader: WorkbookReader,
     private readonly registry: FunctionRegistry,
   ) {}
+
+  /** Begin collecting dynamic precedents for one cell evaluation. */
+  beginDynamicCollection(): Precedents[] {
+    const collected: Precedents[] = [];
+    this.dynamicStack.push(collected);
+    return collected;
+  }
+
+  /** End a collection begun by {@link beginDynamicCollection}. */
+  endDynamicCollection(collected: Precedents[]): void {
+    if (this.dynamicStack[this.dynamicStack.length - 1] === collected) {
+      this.dynamicStack.pop();
+    }
+  }
 
   makeContext(
     sheet: string,

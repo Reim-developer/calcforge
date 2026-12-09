@@ -112,10 +112,14 @@ interface CellRecord {
   formula: string | undefined;
   ast: Node | undefined;
   precedents: Precedents | undefined;
+  /** Precedents resolved at evaluation time (INDIRECT/OFFSET targets). */
+  dynamicPrecedents: Precedents | undefined;
   literal: CellValue;
   cached: CellValue;
   dirty: boolean;
   volatile: boolean;
+  /** Volatile itself or (transitively) dependent on a volatile cell. */
+  volatileAffected: boolean;
   parseError: boolean;
   /** Active spill owned by this cell, when its result is an array. */
   spill: SpillState | undefined;
@@ -268,6 +272,8 @@ export class Workbook implements WorkbookReader {
    */
   private dirtyAnchorsPending = false;
   private readonly cycleMembers = new Set<string>();
+  /** True once any formula contains a volatile function. */
+  private hasVolatile = false;
 
   constructor(options: WorkbookOptions = {}) {
     this.registry = options.functions ?? defaultRegistry();
@@ -294,6 +300,8 @@ export class Workbook implements WorkbookReader {
           }
         }
       }
+      this.dependentsIndex = undefined;
+      this.dirtyVolatileAffected();
     }
     return new Sheet(this, name);
   }
@@ -336,6 +344,20 @@ export class Workbook implements WorkbookReader {
       name.toUpperCase(),
       typeof value === "object" && value !== null && "kind" in value ? value : toCellValue(value),
     );
+    // Formulas referencing the name (statically or through INDIRECT)
+    // re-evaluate against the new value.
+    const upper = name.toUpperCase();
+    for (const sheetMap of this.sheets.values()) {
+      for (const rec of sheetMap.values()) {
+        const p = effectivePrecedents(rec);
+        if (p?.names.some((n) => n.toUpperCase() === upper)) {
+          rec.dirty = true;
+          this.dirtyAnchorsPending = true;
+          this.markDependentsDirty(rec.sheet, rec.row, rec.col);
+        }
+      }
+    }
+    this.dirtyVolatileAffected();
   }
 
   resolveName(name: string): EvalValue | undefined {
@@ -734,10 +756,12 @@ export class Workbook implements WorkbookReader {
         formula: undefined,
         ast: undefined,
         precedents: undefined,
+        dynamicPrecedents: undefined,
         literal: EMPTY,
         cached: EMPTY,
         dirty: false,
         volatile: false,
+        volatileAffected: false,
         parseError: false,
         spill: undefined,
         spillAttempt: undefined,
@@ -760,7 +784,9 @@ export class Workbook implements WorkbookReader {
     rec.formula = undefined;
     rec.ast = undefined;
     rec.precedents = undefined;
+    rec.dynamicPrecedents = undefined;
     rec.volatile = false;
+    rec.volatileAffected = false;
     rec.parseError = false;
     rec.literal = toCellValue(value);
     rec.cached = rec.literal;
@@ -768,6 +794,7 @@ export class Workbook implements WorkbookReader {
     this.dirtyRectDependents(rec, [oldRect]);
     this.markDependentsDirty(sheet, coord.row, coord.col);
     this.applyTableWriteEffects(sheet, coord.row, coord.col, rec.literal.kind !== "empty");
+    this.dirtyVolatileAffected();
   }
 
   setFormula(sheet: string, address: CellAddress | string, formula: string): void {
@@ -783,11 +810,14 @@ export class Workbook implements WorkbookReader {
     try {
       rec.ast = parseFormula(body, { origin: coord });
       rec.precedents = collectPrecedents(rec.ast);
+      rec.dynamicPrecedents = undefined;
       rec.parseError = false;
       rec.volatile = this.astIsVolatile(rec.ast);
+      if (rec.volatile) this.hasVolatile = true;
     } catch {
       rec.ast = undefined;
       rec.precedents = undefined;
+      rec.dynamicPrecedents = undefined;
       rec.parseError = true;
       rec.volatile = false;
     }
@@ -797,6 +827,7 @@ export class Workbook implements WorkbookReader {
     this.dirtyRectDependents(rec, [oldRect]);
     this.markDependentsDirty(sheet, coord.row, coord.col);
     this.applyTableWriteEffects(sheet, coord.row, coord.col, true);
+    this.dirtyVolatileAffected();
   }
 
   getFormula(sheet: string, address: CellAddress | string): string | undefined {
@@ -869,7 +900,7 @@ export class Workbook implements WorkbookReader {
       }
       return rec.parseError ? err("#NAME?") : rec.literal;
     }
-    if (!rec.dirty && !rec.volatile) return rec.cached;
+    if (!rec.dirty) return rec.cached;
     return this.evaluateRecord(rec);
   }
 
@@ -949,7 +980,7 @@ export class Workbook implements WorkbookReader {
     for (const owner of this.spillWatch) {
       if (owner.sheet !== sheet) continue;
       if (owner.row === r && owner.col === c) continue;
-      if (!owner.dirty && !owner.volatile) continue;
+      if (!owner.dirty) continue;
       if (this.inAttemptRect(owner, r, c)) return owner;
     }
     return undefined;
@@ -973,7 +1004,7 @@ export class Workbook implements WorkbookReader {
     if (!sheetMap) return;
     const anchors: CellRecord[] = [];
     for (const rec of sheetMap.values()) {
-      if (rec.ast === undefined || (!rec.dirty && !rec.volatile)) continue;
+      if (rec.ast === undefined || !rec.dirty) continue;
       if (rec.row > r || rec.col > c) continue;
       if (rec.row === r && rec.col === c) continue;
       if (this.evaluating.has(cellKey(rec.sheet, rec.row, rec.col))) continue;
@@ -981,7 +1012,7 @@ export class Workbook implements WorkbookReader {
     }
     anchors.sort((a, b) => a.row - b.row || a.col - b.col);
     for (const anchor of anchors) {
-      if (anchor.dirty || anchor.volatile) {
+      if (anchor.dirty) {
         this.getCellValue(anchor.sheet, anchor.row, anchor.col);
       }
     }
@@ -994,7 +1025,7 @@ export class Workbook implements WorkbookReader {
   private anyDirtyAnchor(): boolean {
     for (const sheetMap of this.sheets.values()) {
       for (const rec of sheetMap.values()) {
-        if (rec.ast !== undefined && (rec.dirty || rec.volatile)) return true;
+        if (rec.ast !== undefined && rec.dirty) return true;
       }
     }
     return false;
@@ -1058,6 +1089,7 @@ export class Workbook implements WorkbookReader {
     this.evaluating.add(key);
     const frame = new Set<string>();
     this.readFrames.push(frame);
+    const collected = this.evaluator.beginDynamicCollection();
     try {
       const ctx = this.evaluator.makeContext(
         rec.sheet,
@@ -1067,6 +1099,18 @@ export class Workbook implements WorkbookReader {
         this.randomFn,
       );
       const result = this.evaluator.evaluate(rec.ast, ctx);
+      // Dynamic precedents (INDIRECT/OFFSET targets) replace the
+      // previous evaluation's set; a changed set re-derives the
+      // dependents index so stale targets stop dirtying this cell.
+      const dynamic = mergePrecedents(collected);
+      const dynamicJson = dynamic ? JSON.stringify(dynamic) : undefined;
+      const previousJson = rec.dynamicPrecedents
+        ? JSON.stringify(rec.dynamicPrecedents)
+        : undefined;
+      if (dynamicJson !== previousJson) {
+        rec.dynamicPrecedents = dynamic;
+        this.dependentsIndex = undefined;
+      }
       const inCycle = this.cycleMembers.has(key);
       if (inCycle) this.cycleMembers.delete(key);
       if (result.kind === "range" && result.rows * result.cols > 1) {
@@ -1082,6 +1126,7 @@ export class Workbook implements WorkbookReader {
       this.dirtyRectDependents(rec, [oldRect]);
       return value;
     } finally {
+      this.evaluator.endDynamicCollection(collected);
       this.readFrames.pop();
       this.evaluating.delete(key);
     }
@@ -1201,17 +1246,112 @@ export class Workbook implements WorkbookReader {
     for (const sheetMap of this.sheets.values()) {
       for (const rec of sheetMap.values()) {
         if (rec.spillAttempt || rec.spill) this.spillWatch.push(rec);
-        if (!rec.precedents) continue;
-        for (const cell of rec.precedents.cells) {
+        const p = effectivePrecedents(rec);
+        if (!p) continue;
+        for (const cell of p.cells) {
           const key = cellKey(cell.sheet ?? rec.sheet, cell.coord.row, cell.coord.col);
           const list = this.dependentsIndex.get(key) ?? [];
           list.push(rec);
           this.dependentsIndex.set(key, list);
         }
-        if (rec.precedents.ranges.length > 0 || rec.precedents.ranges3d.length > 0) {
+        if (p.ranges.length > 0 || p.ranges3d.length > 0) {
           this.rangeDependents.push(rec);
         }
-        if (rec.precedents.tables.length > 0) this.rangeDependents.push(rec);
+        if (p.tables.length > 0) this.rangeDependents.push(rec);
+      }
+    }
+    this.computeVolatileAffected();
+  }
+
+  /**
+   * A cell is volatile-affected when it is volatile itself or any of
+   * its (static or dynamic) precedents is volatile-affected. Computed
+   * to a fixpoint whenever the dependents index is rebuilt.
+   */
+  private computeVolatileAffected(): void {
+    const records: CellRecord[] = [];
+    for (const sheetMap of this.sheets.values()) {
+      for (const rec of sheetMap.values()) {
+        rec.volatileAffected = rec.volatile;
+        records.push(rec);
+      }
+    }
+    if (!this.hasVolatile) return;
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const rec of records) {
+        if (rec.volatileAffected) continue;
+        const p = effectivePrecedents(rec);
+        if (p && this.precedentsVolatile(rec, p)) {
+          rec.volatileAffected = true;
+          changed = true;
+        }
+      }
+    }
+  }
+
+  private precedentsVolatile(rec: CellRecord, p: Precedents): boolean {
+    const recordAt = (sheet: string, r: number, c: number): CellRecord | undefined =>
+      this.sheets.get(sheet)?.get(cellKey(sheet, r, c));
+    for (const cell of p.cells) {
+      if (recordAt(cell.sheet ?? rec.sheet, cell.coord.row, cell.coord.col)?.volatileAffected) {
+        return true;
+      }
+    }
+    for (const s of p.spillRefs) {
+      if (recordAt(s.sheet ?? rec.sheet, s.coord.row, s.coord.col)?.volatileAffected) return true;
+    }
+    const rectVolatile = (sheet: string, range: RangeCoord): boolean => {
+      const normalized = normalizeRange({ ...range, sheet });
+      const sheetMap = this.sheets.get(sheet);
+      if (!sheetMap) return false;
+      for (const other of sheetMap.values()) {
+        if (
+          other.volatileAffected &&
+          rangeContains(normalized, sheet, other.row, other.col)
+        ) {
+          return true;
+        }
+      }
+      return false;
+    };
+    for (const range of p.ranges) {
+      if (rectVolatile(range.sheet ?? rec.sheet, range)) return true;
+    }
+    for (const r3 of p.ranges3d) {
+      const span = this.sheetSpan(r3.sheetFrom, r3.sheetTo);
+      if (span?.some((sheet) => rectVolatile(sheet, r3.range))) return true;
+    }
+    for (const tableName of p.tables) {
+      const t =
+        tableName !== undefined
+          ? this.tableMap.get(tableName.toLowerCase())
+          : this.tableContaining(rec.sheet, rec.row, rec.col);
+      if (!t) continue;
+      const sheetMap = this.sheets.get(t.sheet);
+      if (!sheetMap) continue;
+      for (const other of sheetMap.values()) {
+        if (other.volatileAffected && tableContains(t, other.row, other.col)) return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Volatile policy: when volatile recalculation is enabled, every
+   * volatile-affected cell is dirty after any workbook change, so it
+   * re-evaluates on the next read or recalculation pass.
+   */
+  private dirtyVolatileAffected(): void {
+    if (!this.volatileRecalc || !this.hasVolatile) return;
+    if (!this.dependentsIndex) this.buildDependentsIndex();
+    for (const sheetMap of this.sheets.values()) {
+      for (const rec of sheetMap.values()) {
+        if (rec.ast !== undefined && rec.volatileAffected && !rec.dirty) {
+          rec.dirty = true;
+          this.dirtyAnchorsPending = true;
+        }
       }
     }
   }
@@ -1220,9 +1360,10 @@ export class Workbook implements WorkbookReader {
     if (!this.dependentsIndex) this.buildDependentsIndex();
     const out: CellRecord[] = [...(this.dependentsIndex?.get(cellKey(sheet, r, c)) ?? [])];
     for (const rec of this.rangeDependents) {
-      if (!rec.precedents) continue;
+      const p = effectivePrecedents(rec);
+      if (!p) continue;
       if (rec.sheet === sheet && rec.row === r && rec.col === c) continue;
-      for (const range of rec.precedents.ranges) {
+      for (const range of p.ranges) {
         const normalized = normalizeRange({ ...range, sheet: range.sheet ?? rec.sheet });
         if (rangeContains(normalized, sheet, r, c)) {
           out.push(rec);
@@ -1232,7 +1373,7 @@ export class Workbook implements WorkbookReader {
       // A structured reference depends on its table's whole rectangle
       // (headers and totals included: renames and totals changes
       // re-resolve the reference).
-      for (const tableName of rec.precedents.tables) {
+      for (const tableName of p.tables) {
         const t =
           tableName !== undefined
             ? this.tableMap.get(tableName.toLowerCase())
@@ -1244,7 +1385,7 @@ export class Workbook implements WorkbookReader {
       }
       // A 3D reference depends on the rectangle on every sheet of its
       // span; the span is resolved against current sheet order.
-      for (const r3 of rec.precedents.ranges3d) {
+      for (const r3 of p.ranges3d) {
         const span = this.sheetSpan(r3.sheetFrom, r3.sheetTo);
         if (!span?.includes(sheet)) continue;
         const normalized = normalizeRange({ ...r3.range, sheet });
@@ -1301,16 +1442,10 @@ export class Workbook implements WorkbookReader {
     }
   }
 
-  /** Evaluate every formula cell (dirty or volatile). */
+  /** Evaluate every dirty formula cell, volatile-affected included. */
   recalculate(): void {
     this.dirtyAnchorsPending = true;
-    for (const sheetMap of this.sheets.values()) {
-      for (const rec of sheetMap.values()) {
-        if (rec.ast !== undefined && (rec.dirty || (this.volatileRecalc && rec.volatile))) {
-          rec.dirty = true;
-        }
-      }
-    }
+    this.dirtyVolatileAffected();
     for (const sheetMap of this.sheets.values()) {
       for (const rec of sheetMap.values()) {
         if (rec.ast !== undefined && rec.dirty) this.evaluateRecord(rec);
@@ -1416,6 +1551,45 @@ const SUBTOTAL_CODES: Record<string, number> = {
 };
 
 /** Escape a column name for use inside a structured reference. */
+/**
+ * Static precedents merged with the dynamic precedents from the
+ * latest evaluation (INDIRECT/OFFSET targets).
+ */
+function effectivePrecedents(rec: CellRecord): Precedents | undefined {
+  if (!rec.dynamicPrecedents) return rec.precedents;
+  if (!rec.precedents) return rec.dynamicPrecedents;
+  return mergePrecedents([rec.precedents, rec.dynamicPrecedents]);
+}
+
+/** Union of precedent sets; undefined when the union is empty. */
+function mergePrecedents(list: readonly Precedents[]): Precedents | undefined {
+  const cells: Precedents["cells"][number][] = [];
+  const ranges: Precedents["ranges"][number][] = [];
+  const ranges3d: Precedents["ranges3d"][number][] = [];
+  const spillRefs: Precedents["spillRefs"][number][] = [];
+  const names: string[] = [];
+  const tables: (string | undefined)[] = [];
+  for (const p of list) {
+    cells.push(...p.cells);
+    ranges.push(...p.ranges);
+    ranges3d.push(...p.ranges3d);
+    spillRefs.push(...p.spillRefs);
+    names.push(...p.names);
+    tables.push(...p.tables);
+  }
+  if (
+    cells.length === 0 &&
+    ranges.length === 0 &&
+    ranges3d.length === 0 &&
+    spillRefs.length === 0 &&
+    names.length === 0 &&
+    tables.length === 0
+  ) {
+    return undefined;
+  }
+  return { cells, ranges, ranges3d, spillRefs, names, tables };
+}
+
 function escapeColumnName(name: string): string {
   return name.replace(/([[\]#@'])/g, "'$1");
 }
