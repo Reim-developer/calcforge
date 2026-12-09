@@ -152,14 +152,37 @@ export const lookupFunctions: FunctionDef[] = [
   defineLazyFunction({
     name: "INDEX",
     minArgs: 2,
-    maxArgs: 3,
+    maxArgs: 4,
     impl: (ctx, args) => {
       const rangeNode = args[0];
       const rowNode = args[1];
       if (!rangeNode || !rowNode) return VALUE_ERR;
       const rangeEval = ctx.evaluate(rangeNode);
       if (rangeEval.kind === "error") return rangeEval;
-      const range: RangeValue = asRange(rangeEval, ctx.originRow, ctx.originCol);
+      let range: RangeValue = asRange(rangeEval, ctx.originRow, ctx.originCol);
+      // Area selection for multi-area (union) references.
+      const areaNode = args[3];
+      if (range.areas && range.areas.length > 1) {
+        if (!areaNode) return VALUE_ERR;
+        const areaV = scalarize(ctx.evaluate(areaNode), ctx.originRow, ctx.originCol);
+        const areaN = toNumber(areaV);
+        if (areaN.kind !== "number") return areaN;
+        const areaIndex = Math.trunc(areaN.value);
+        const area = range.areas[areaIndex - 1];
+        if (!area) return REF_ERR;
+        const values: CellValue[] = [];
+        for (let r = 0; r < area.rows; r += 1) {
+          for (let c = 0; c < area.cols; c += 1) {
+            values.push(range.values[area.offset + r * range.cols + c] ?? EMPTY);
+          }
+        }
+        range = makeRange(area.rows, area.cols, values, range.originRow, range.originCol, range.sheet);
+      } else if (areaNode) {
+        const areaV = scalarize(ctx.evaluate(areaNode), ctx.originRow, ctx.originCol);
+        const areaN = toNumber(areaV);
+        if (areaN.kind !== "number") return areaN;
+        if (Math.trunc(areaN.value) !== 1) return REF_ERR;
+      }
       const rowEval = ctx.evaluate(rowNode);
       const colNode = args[2];
       const colEval: EvalValue = colNode ? ctx.evaluate(colNode) : num(0);

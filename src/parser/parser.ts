@@ -110,11 +110,14 @@ interface Token {
   sheetId: number;
   /** Second sheet id for a quoted 3D span ('Sheet1:Sheet3'!), else -1. */
   sheetToId: number;
+  /** True when whitespace preceded the token (intersection operator). */
+  wsBefore: boolean;
 }
 
 class Lexer {
   private i = 0;
-  readonly token: Token = { kind: T_EOF, text: "", pos: 0, sheetId: -1, sheetToId: -1 };
+  readonly token: Token = { kind: T_EOF, text: "", pos: 0, sheetId: -1, sheetToId: -1, wsBefore: false };
+  private pendingWs = false;
 
   constructor(private readonly src: string) {}
 
@@ -124,6 +127,7 @@ class Lexer {
     this.token.pos = pos;
     this.token.sheetId = sheetId;
     this.token.sheetToId = sheetToId;
+    this.token.wsBefore = this.pendingWs;
   }
 
   /** Capture lexer state so the parser can look ahead and rewind. */
@@ -140,10 +144,13 @@ class Lexer {
     const src = this.src;
     const len = src.length;
     let i = this.i;
+    this.pendingWs = false;
     while (i < len) {
       const code = src.charCodeAt(i);
-      if (code < 128 && ((CHAR_CLASS[code] ?? 0) & C_WS) !== 0) i += 1;
-      else break;
+      if (code < 128 && ((CHAR_CLASS[code] ?? 0) & C_WS) !== 0) {
+        i += 1;
+        this.pendingWs = true;
+      } else break;
     }
     if (i >= len) {
       this.i = i;
@@ -533,28 +540,51 @@ class Parser {
   }
 
   private parsePostfix(): Node {
-    let node = this.parsePrimary();
-    for (;;) {
-      if (this.tok.kind === T_PERCENT) {
-        this.advance();
-        node = { type: "unary", op: "%", operand: node };
-        continue;
-      }
-      // Spill-range operator: a bare "#" token (lexed as an error-literal
-      // ident with no error name) after a cell reference.
-      if (this.tok.kind === T_IDENT && this.tok.text === "#" && node.type === "reference") {
-        this.advance();
-        node = {
-          type: "spillref",
-          sheet: node.sheet,
-          sheetId: node.sheetId,
-          coord: node.coord,
-        };
-        continue;
-      }
-      break;
+    let node = this.parseRefExpr();
+    while (this.tok.kind === T_PERCENT) {
+      this.advance();
+      node = { type: "unary", op: "%", operand: node };
     }
     return node;
+  }
+
+  /**
+   * Reference operators bind tightest: the spill-range postfix (#)
+   * applies to a reference primary, then the intersection operator
+   * (whitespace between two reference operands) chains left to right.
+   */
+  private parseRefExpr(): Node {
+    let node = this.applySpillPostfix(this.parsePrimary());
+    for (;;) {
+      if (!this.tok.wsBefore || !isRefLikeNode(node) || !this.canStartRefOperand()) break;
+      const pos = this.tok.pos;
+      const right = this.applySpillPostfix(this.parsePrimary());
+      if (!isRefLikeNode(right)) {
+        throw new FormulaParseError("intersection operand must be a reference", pos);
+      }
+      node = { type: "intersect", left: node, right };
+    }
+    return node;
+  }
+
+  private applySpillPostfix(node: Node): Node {
+    // Spill-range operator: a bare "#" token (lexed as an error-literal
+    // ident with no error name) after a cell reference.
+    if (this.tok.kind === T_IDENT && this.tok.text === "#" && node.type === "reference") {
+      this.advance();
+      return {
+        type: "spillref",
+        sheet: node.sheet,
+        sheetId: node.sheetId,
+        coord: node.coord,
+      };
+    }
+    return node;
+  }
+
+  private canStartRefOperand(): boolean {
+    const kind = this.tok.kind;
+    return kind === T_IDENT || kind === T_SHEETREF || kind === T_LPAREN || kind === T_NUMBER;
   }
 
   private parsePrimary(): Node {
@@ -572,9 +602,29 @@ class Parser {
         return { type: "literal", value: str(text) };
       case T_LPAREN: {
         this.advance();
-        const inner = this.parseComparison();
+        const first = this.parseComparison();
+        const afterFirst: TokenKind = this.tok.kind;
+        if (afterFirst === T_COMMA) {
+          // Union operator: commas inside parentheses join reference
+          // areas; argument commas belong to the enclosing call.
+          const parts: Node[] = [first];
+          while (this.tok.kind === T_COMMA) {
+            this.advance();
+            parts.push(this.parseComparison());
+          }
+          this.expect(T_RPAREN);
+          const flat: Node[] = [];
+          for (const part of parts) {
+            if (!isRefLikeNode(part)) {
+              throw new FormulaParseError("union operand must be a reference", pos);
+            }
+            if (part.type === "union") flat.push(...part.parts);
+            else flat.push(part);
+          }
+          return { type: "union", parts: flat };
+        }
         this.expect(T_RPAREN);
-        return inner;
+        return first;
       }
       case T_LBRACE:
         this.advance();
@@ -1002,6 +1052,29 @@ function splitTopLevel(text: string, sep: string): string[] {
 /** Undo structured-reference escaping in a column name ('[ '], '#, '@, ''). */
 function unescapeColumn(raw: string): string {
   return raw.replace(/'([[\]#@'])/g, "$1");
+}
+
+/** Node types that can appear as reference-operator operands. */
+function isRefLikeNode(node: Node): boolean {
+  switch (node.type) {
+    case "reference":
+    case "range":
+    case "range3d":
+    case "spillref":
+    case "structuredref":
+    case "name":
+    case "call":
+    case "intersect":
+    case "union":
+      return true;
+    case "literal":
+    case "unary":
+    case "binary":
+    case "array":
+    case "missing":
+    case "error":
+      return false;
+  }
 }
 
 function errorLiteral(text: string): CellValue | undefined {

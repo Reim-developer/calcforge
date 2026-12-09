@@ -170,6 +170,10 @@ export function defineFunction<
       const liftIndices: number[] = [];
       for (let i = 0; i < evaluated.length; i += 1) {
         const v = evaluated[i];
+        // A multi-area union cannot feed a scalar-kind argument.
+        if (v && isScalarKind(kindAt(i)) && v.kind === "range" && v.areas && v.areas.length > 1) {
+          return VALUE_ERR;
+        }
         if (v && isScalarKind(kindAt(i)) && v.kind === "range" && v.rows * v.cols > 1) {
           liftIndices.push(i);
         }
