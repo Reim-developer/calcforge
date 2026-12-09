@@ -3,8 +3,8 @@
  * Copyright 2026 Scheherazade
  * SPDX-License-Identifier: Apache-2.0
  */
-import { bench, describe } from "vitest";
-import { parseFormula } from "../../src/parser/parser";
+import { describe, test } from "vitest";
+import { parseFormula } from "@/parser/parser";
 import { Workbook } from "calcforge";
 
 const longFormula =
@@ -15,34 +15,38 @@ const callHeavy =
   'IF(AND(A1>0,OR(B1<10,C1="x")),SUM(D1:D50)+ROUND(AVERAGE(E1:E50),2),IFERROR(VLOOKUP(F1,G1:H20,2,FALSE),0))';
 
 describe("parser", () => {
-  bench("parse long formula", () => {
-    parseFormula(longFormula);
-  });
-  bench("parse function-call-heavy formula", () => {
-    parseFormula(callHeavy);
-  });
-  bench("parse 100 small formulas", () => {
-    for (let i = 0; i < 100; i += 1) {
-      parseFormula(`A${i + 1}+B${i + 1}*2`);
-    }
+  test("parse", async ({ bench }) => {
+    await bench("parse long formula", () => {
+      parseFormula(longFormula);
+    }).run();
+    await bench("parse function-call-heavy formula", () => {
+      parseFormula(callHeavy);
+    }).run();
+    await bench("parse 100 small formulas", () => {
+      for (let i = 0; i < 100; i += 1) {
+        parseFormula(`A${i + 1}+B${i + 1}*2`);
+      }
+    }).run();
   });
 });
 
 describe("evaluation", () => {
-  const wb = new Workbook();
-  const sheet = wb.sheet("Sheet1");
-  for (let r = 1; r <= 100; r += 1) {
-    sheet.setCell(`A${r}`, r);
-    sheet.setCell(`B${r}`, r * 2);
-    sheet.setCell(`C${r}`, r % 7);
-    sheet.setCell(`D${r}`, r);
-    sheet.setCell(`E${r}`, 2);
-    sheet.setCell(`F${r}`, r);
-  }
-  bench("evaluate SUM+AVERAGE over 100 cells", () => {
-    wb.evaluateFormula("SUM(A1:A100)+AVERAGE(B1:B100)");
-  });
-  bench("evaluate call-heavy formula", () => {
-    wb.evaluateFormula(callHeavy);
+  test("evaluate", async ({ bench }) => {
+    const wb = new Workbook();
+    const sheet = wb.sheet("Sheet1");
+    for (let r = 1; r <= 100; r += 1) {
+      sheet.setCell(`A${r}`, r);
+      sheet.setCell(`B${r}`, r * 2);
+      sheet.setCell(`C${r}`, r % 7);
+      sheet.setCell(`D${r}`, r);
+      sheet.setCell(`E${r}`, 2);
+      sheet.setCell(`F${r}`, r);
+    }
+    await bench("evaluate SUM+AVERAGE over 100 cells", () => {
+      wb.evaluateFormula("SUM(A1:A100)+AVERAGE(B1:B100)");
+    }).run();
+    await bench("evaluate call-heavy formula", () => {
+      wb.evaluateFormula(callHeavy);
+    }).run();
   });
 });
