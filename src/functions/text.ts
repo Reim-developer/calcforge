@@ -91,10 +91,28 @@ function unaryText(): FunctionDef[] {
 }
 
 const MONTH_NAMES = [
-  "January", "February", "March", "April", "May", "June",
-  "July", "August", "September", "October", "November", "December",
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
 ];
-const WEEKDAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const WEEKDAY_NAMES = [
+  "Sunday",
+  "Monday",
+  "Tuesday",
+  "Wednesday",
+  "Thursday",
+  "Friday",
+  "Saturday",
+];
 
 /**
  * Excel number-format support for TEXT(): date/time codes (including
@@ -123,8 +141,7 @@ function splitSections(mask: string): string[] {
   const sections: string[] = [];
   let current = "";
   let quoted = false;
-  for (let i = 0; i < mask.length; i += 1) {
-    const ch = mask[i] ?? "";
+  for (const ch of mask) {
     if (ch === '"') quoted = !quoted;
     if (ch === ";" && !quoted) {
       sections.push(current);
@@ -139,7 +156,10 @@ function splitSections(mask: string): string[] {
 
 /** Remove quoted literals and bracketed color codes for code detection. */
 function stripLiterals(section: string): string {
-  return section.replace(/"[^"]*"/g, "").replace(/\\./g, "").replace(/\[(red|blue|green|black|white|yellow|magenta|cyan)\]/gi, "");
+  return section
+    .replace(/"[^"]*"/g, "")
+    .replace(/\\./g, "")
+    .replace(/\[(red|blue|green|black|white|yellow|magenta|cyan)\]/gi, "");
 }
 
 function isDateTimeSection(section: string): boolean {
@@ -154,7 +174,7 @@ function formatDateTime(value: number, section: string): string {
   const hms = serialToHms(value);
   const elapsedHours = Math.floor(value * 24);
   const elapsedMinutes = Math.floor(value * 1440);
-  const weekday = WEEKDAY_NAMES[((Math.floor(value) - 1) % 7 + 7) % 7] ?? "";
+  const weekday = WEEKDAY_NAMES[(((Math.floor(value) - 1) % 7) + 7) % 7] ?? "";
   const monthName = MONTH_NAMES[ymd.month - 1] ?? "";
   const hasAmPm = /am\/pm/i.test(stripLiterals(section));
   const hour12 = hms.hour % 12 === 0 ? 12 : hms.hour % 12;
@@ -178,7 +198,8 @@ function formatDateTime(value: number, section: string): string {
       continue;
     }
     const rest = section.slice(i);
-    const codeMatch = /^(yyyy|yy|mmmm|mmm|mm|m|dddd|ddd|dd|d|hh|h|ss|s|am\/pm|\[h\]|\[m\]|\[s\])/i.exec(rest);
+    const codeMatch =
+      /^(yyyy|yy|mmmm|mmm|mm|m|dddd|ddd|dd|d|hh|h|ss|s|am\/pm|\[h\]|\[m\]|\[s\])/i.exec(rest);
     if (codeMatch) {
       tokens.push({ kind: "code", code: (codeMatch[1] ?? "").toLowerCase() });
       i += (codeMatch[1] ?? "").length;
@@ -202,7 +223,12 @@ function formatDateTime(value: number, section: string): string {
     const next = codeAt(idx + 1) ?? codeAt(idx + 2);
     const isMinute =
       (tok.code === "m" || tok.code === "mm") &&
-      (prev === "h" || prev === "hh" || prev === "[h]" || next === "s" || next === "ss" || next === "[s]");
+      (prev === "h" ||
+        prev === "hh" ||
+        prev === "[h]" ||
+        next === "s" ||
+        next === "ss" ||
+        next === "[s]");
     switch (tok.code) {
       case "yyyy":
         out += String(ymd.year);
@@ -304,7 +330,10 @@ function indexInSection(section: string, strippedIndex: number): number {
 }
 
 function unquote(text: string): string {
-  return text.replace(/"([^"]*)"/g, "$1").replace(/\\(.)/g, "$1").replace(/\[(red|blue|green|black|white|yellow|magenta|cyan)\]/gi, "");
+  return text
+    .replace(/"([^"]*)"/g, "$1")
+    .replace(/\\(.)/g, "$1")
+    .replace(/\[(red|blue|green|black|white|yellow|magenta|cyan)\]/gi, "");
 }
 
 function formatNumericCore(v: number, section: string, percent: boolean): string {
@@ -327,8 +356,8 @@ function formatNumericCore(v: number, section: string, percent: boolean): string
   const intDigits = intPattern.replace(/,/g, "");
   let intPart = intRaw.replace(/^0+(?=\d)/, "");
   if (intPart === "0" && !intDigits.includes("0") && !intDigits.includes("?")) intPart = "";
-  const zeroPad = [...intDigits].filter((c) => c === "0").length;
-  const spacePad = [...intDigits].filter((c) => c === "?").length;
+  const zeroPad = (intDigits.match(/0/g) ?? []).length;
+  const spacePad = (intDigits.match(/\?/g) ?? []).length;
   if (intPart.length < zeroPad) intPart = intPart.padStart(zeroPad, "0");
   if (thousands && intPart !== "") {
     intPart = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
@@ -344,7 +373,10 @@ function formatNumericCore(v: number, section: string, percent: boolean): string
     else if (ph === "?") fracPart += " ";
     else break;
   }
-  const body = decimals > 0 && (fracPart !== "" || fracPattern.includes("0")) ? `${intPart}.${fracPart}` : intPart;
+  const body =
+    decimals > 0 && (fracPart !== "" || fracPattern.includes("0"))
+      ? `${intPart}.${fracPart}`
+      : intPart;
   return `${prefix}${body}${percent ? "%" : ""}${suffix}`;
 }
 
@@ -365,7 +397,8 @@ function formatFraction(value: number, section: string): string | undefined {
   let bestNum = 0;
   let bestDen = 1;
   let bestErr = Number.POSITIVE_INFINITY;
-  const dens = fixedDen !== undefined ? [fixedDen] : Array.from({ length: maxDen }, (_v, i) => i + 1);
+  const dens =
+    fixedDen !== undefined ? [fixedDen] : Array.from({ length: maxDen }, (_v, i) => i + 1);
   for (const den of dens) {
     const num = Math.round(frac * den);
     const err = Math.abs(frac - num / den);
