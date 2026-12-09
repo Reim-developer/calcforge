@@ -147,21 +147,16 @@ export function toBoolean(v: CellValue): CellValue {
 }
 
 /** Type rank for Excel comparison ordering: number < text < boolean. */
+const TYPE_RANK: Readonly<Record<CellValue["kind"], number>> = {
+  number: 0,
+  string: 1,
+  boolean: 2,
+  empty: 0,
+  error: 3,
+};
+
 function typeRank(v: CellValue): number {
-  switch (v.kind) {
-    case "number":
-      return 0;
-    case "string":
-      return 1;
-    case "boolean":
-      return 2;
-    case "empty":
-      return 0;
-    case "error":
-      return 3;
-    default:
-      return assertNever(v);
-  }
+  return TYPE_RANK[v.kind];
 }
 
 /**
@@ -211,6 +206,17 @@ export function valuesEqual(a: CellValue, b: CellValue): boolean | CellValue {
   return c === 0;
 }
 
+/** Arithmetic operators; each returns a number or an error value. */
+const ARITHMETIC_OPS = {
+  "+": (a: number, b: number): number | CellValue => a + b,
+  "-": (a: number, b: number): number | CellValue => a - b,
+  "*": (a: number, b: number): number | CellValue => a * b,
+  "/": (a: number, b: number): number | CellValue => (b === 0 ? DIV0 : a / b),
+  "^": (a: number, b: number): number | CellValue => (a === 0 && b < 0 ? DIV0 : Math.pow(a, b)),
+} as const;
+
+export type ArithmeticOp = keyof typeof ARITHMETIC_OPS;
+
 /** Arithmetic binary operations with Excel semantics. */
 export function arithmetic(op: string, a: CellValue, b: CellValue): CellValue {
   if (a.kind === "error") return a;
@@ -219,29 +225,11 @@ export function arithmetic(op: string, a: CellValue, b: CellValue): CellValue {
   if (typeof na !== "number") return na;
   const nb = toNumberOrError(b);
   if (typeof nb !== "number") return nb;
-  let r: number;
-  switch (op) {
-    case "+":
-      r = na + nb;
-      break;
-    case "-":
-      r = na - nb;
-      break;
-    case "*":
-      r = na * nb;
-      break;
-    case "/":
-      if (nb === 0) return DIV0;
-      r = na / nb;
-      break;
-    case "^": {
-      if (na === 0 && nb < 0) return DIV0;
-      r = Math.pow(na, nb);
-      break;
-    }
-    default:
-      return VALUE_ERR;
-  }
+  const fn = ARITHMETIC_OPS[op as ArithmeticOp] as
+    ((x: number, y: number) => number | CellValue) | undefined;
+  if (!fn) return VALUE_ERR;
+  const r = fn(na, nb);
+  if (typeof r !== "number") return r;
   if (Number.isNaN(r)) return NUM_ERR;
   if (!Number.isFinite(r)) return NUM_ERR;
   return num(r);
@@ -257,25 +245,23 @@ export function concatValues(a: CellValue, b: CellValue): CellValue {
   return str((ta as { value: string }).value + (tb as { value: string }).value);
 }
 
+/** Comparison operators over the {@link compareValues} ordering. */
+const COMPARISON_OPS = {
+  "=": (c: number): boolean => c === 0,
+  "<>": (c: number): boolean => c !== 0,
+  "<": (c: number): boolean => c < 0,
+  "<=": (c: number): boolean => c <= 0,
+  ">": (c: number): boolean => c > 0,
+  ">=": (c: number): boolean => c >= 0,
+} as const;
+
+export type ComparisonOp = keyof typeof COMPARISON_OPS;
+
 export function compareOp(op: string, a: CellValue, b: CellValue): CellValue {
   const c = compareValues(a, b);
   if (typeof c !== "number") return c;
-  switch (op) {
-    case "=":
-      return bool(c === 0);
-    case "<>":
-      return bool(c !== 0);
-    case "<":
-      return bool(c < 0);
-    case "<=":
-      return bool(c <= 0);
-    case ">":
-      return bool(c > 0);
-    case ">=":
-      return bool(c >= 0);
-    default:
-      return VALUE_ERR;
-  }
+  const fn = COMPARISON_OPS[op as ComparisonOp] as ((n: number) => boolean) | undefined;
+  return fn ? bool(fn(c)) : VALUE_ERR;
 }
 
 /**

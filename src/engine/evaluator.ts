@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 import { normalizeRange, type RangeCoord } from "@/parser/address";
-import type { Node } from "@/parser/ast";
+import type { BinaryOp, Node } from "@/parser/ast";
 import {
   arithmetic,
   broadcastPick,
@@ -20,6 +20,7 @@ import {
   bool,
   CYCLE_ERR,
   EMPTY,
+  makeRange,
   NAME_ERR,
   num,
   REF_ERR,
@@ -28,6 +29,22 @@ import {
   type EvalValue,
   type RangeValue,
 } from "./types";
+
+/** Binary operator dispatch: one handler per {@link BinaryOp}. */
+const BINARY_OPS: Readonly<Record<BinaryOp, (a: CellValue, b: CellValue) => CellValue>> = {
+  "+": (a, b) => arithmetic("+", a, b),
+  "-": (a, b) => arithmetic("-", a, b),
+  "*": (a, b) => arithmetic("*", a, b),
+  "/": (a, b) => arithmetic("/", a, b),
+  "^": (a, b) => arithmetic("^", a, b),
+  "&": concatValues,
+  "=": (a, b) => compareOp("=", a, b),
+  "<>": (a, b) => compareOp("<>", a, b),
+  "<": (a, b) => compareOp("<", a, b),
+  "<=": (a, b) => compareOp("<=", a, b),
+  ">": (a, b) => compareOp(">", a, b),
+  ">=": (a, b) => compareOp(">=", a, b),
+};
 
 export interface WorkbookReader {
   getCellValue(sheet: string, row: number, col: number): CellValue;
@@ -120,14 +137,14 @@ export class Evaluator {
     const values: CellValue[] = [];
     if (!this.reader.hasSheet(sheet)) {
       for (let i = 0; i < rows * cols; i += 1) values.push(REF_ERR);
-      return { kind: "range", rows, cols, values, originRow: sr, originCol: sc, sheet };
+      return makeRange(rows, cols, values, sr, sc, sheet);
     }
     for (let r = sr; r <= er; r += 1) {
       for (let c = sc; c <= ec; c += 1) {
         values.push(this.reader.getCellValue(sheet, r, c));
       }
     }
-    return { kind: "range", rows, cols, values, originRow: sr, originCol: sc, sheet };
+    return makeRange(rows, cols, values, sr, sc, sheet);
   }
 
   evaluate(node: Node, ctx: EvalContext): EvalValue {
@@ -173,15 +190,7 @@ export class Evaluator {
             values.push(scalarize(this.evaluate(cell, ctx), ctx.originRow, ctx.originCol));
           }
         }
-        return {
-          kind: "range",
-          rows,
-          cols,
-          values,
-          originRow: ctx.originRow,
-          originCol: ctx.originCol,
-          sheet: undefined,
-        };
+        return makeRange(rows, cols, values, ctx.originRow, ctx.originCol);
       }
       case "unary": {
         const operandEval = this.evaluate(node.operand, ctx);
@@ -208,25 +217,7 @@ export class Evaluator {
       case "binary": {
         const leftEval = this.evaluate(node.left, ctx);
         const rightEval = this.evaluate(node.right, ctx);
-        const applyBinary = (left: CellValue, right: CellValue): CellValue => {
-          switch (node.op) {
-            case "&":
-              return concatValues(left, right);
-            case "=":
-            case "<>":
-            case "<":
-            case "<=":
-            case ">":
-            case ">=":
-              return compareOp(node.op, left, right);
-            case "+":
-            case "-":
-            case "*":
-            case "/":
-            case "^":
-              return arithmetic(node.op, left, right);
-          }
-        };
+        const applyBinary = BINARY_OPS[node.op];
         if (leftEval.kind === "range" || rightEval.kind === "range") {
           // Array broadcasting: scalar operands repeat; a length-1 axis
           // repeats; mismatched extents pad with #N/A.
@@ -245,15 +236,14 @@ export class Evaluator {
               : rightEval.kind === "range"
                 ? rightEval
                 : undefined;
-          return {
-            kind: "range",
+          return makeRange(
             rows,
             cols,
             values,
-            originRow: origin?.originRow ?? ctx.originRow,
-            originCol: origin?.originCol ?? ctx.originCol,
-            sheet: origin?.sheet,
-          };
+            origin?.originRow ?? ctx.originRow,
+            origin?.originCol ?? ctx.originCol,
+            origin?.sheet,
+          );
         }
         return applyBinary(leftEval, rightEval);
       }

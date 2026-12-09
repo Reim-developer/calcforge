@@ -8,17 +8,27 @@
  * errors are values, never thrown across the public API.
  */
 
-export type ErrorCode =
-  | "#DIV/0!"
-  | "#VALUE!"
-  | "#REF!"
-  | "#NAME?"
-  | "#NUM!"
-  | "#N/A"
-  | "#NULL!"
-  | "#CYCLE!"
-  | "#SPILL!"
-  | "#CALC!";
+export const ERROR_CODES = [
+  "#DIV/0!",
+  "#VALUE!",
+  "#REF!",
+  "#NAME?",
+  "#NUM!",
+  "#N/A",
+  "#NULL!",
+  "#CYCLE!",
+  "#SPILL!",
+  "#CALC!",
+] as const;
+
+export type ErrorCode = (typeof ERROR_CODES)[number];
+
+const ERROR_CODE_SET: ReadonlySet<string> = new Set(ERROR_CODES);
+
+/** True when the text is one of the {@link ERROR_CODES}. */
+export function isErrorCode(text: string): text is ErrorCode {
+  return ERROR_CODE_SET.has(text);
+}
 
 export type CellValue =
   | { readonly kind: "empty" }
@@ -62,6 +72,23 @@ export type EvalValue = CellValue | RangeValue;
 
 export function isRange(v: EvalValue): v is RangeValue {
   return v.kind === "range";
+}
+
+/** Construct a RangeValue. */
+export function makeRange(
+  rows: number,
+  cols: number,
+  values: readonly CellValue[],
+  originRow: number,
+  originCol: number,
+  sheet?: string,
+): RangeValue {
+  return { kind: "range", rows, cols, values, originRow, originCol, sheet };
+}
+
+/** View a value as a range: ranges pass through, scalars become 1x1. */
+export function asRange(v: EvalValue, originRow: number, originCol: number): RangeValue {
+  return v.kind === "range" ? v : makeRange(1, 1, [v], originRow, originCol);
 }
 
 export function rangeAt(r: RangeValue, row: number, col: number): CellValue {

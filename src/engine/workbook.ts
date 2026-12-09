@@ -53,6 +53,7 @@ import {
   CYCLE_ERR,
   EMPTY,
   err,
+  makeRange,
   NAME_ERR,
   num,
   REF_ERR,
@@ -383,15 +384,7 @@ export class Workbook implements WorkbookReader {
     if (rec?.ast === undefined) return REF_ERR;
     this.getCellValue(sheet, r, c);
     if (rec.spill) {
-      return {
-        kind: "range",
-        rows: rec.spill.rows,
-        cols: rec.spill.cols,
-        values: rec.spill.values,
-        originRow: r,
-        originCol: c,
-        sheet,
-      };
+      return makeRange(rec.spill.rows, rec.spill.cols, rec.spill.values, r, c, sheet);
     }
     if (rec.spillCycle) return CYCLE_ERR;
     if (rec.spillAttempt) return SPILL_ERR;
@@ -450,19 +443,30 @@ export class Workbook implements WorkbookReader {
     }
   }
 
+  /** Visit every cell of a spill rectangle except the anchor itself. */
+  private forEachRectCell(
+    rec: CellRecord,
+    rect: { rows: number; cols: number },
+    fn: (r: number, c: number) => void,
+  ): void {
+    for (let r = rec.row; r < rec.row + rect.rows; r += 1) {
+      for (let c = rec.col; c < rec.col + rect.cols; c += 1) {
+        if (r === rec.row && c === rec.col) continue;
+        fn(r, c);
+      }
+    }
+  }
+
   /** Clear an anchor's spill, returning covered cells to their own state. */
   private teardownSpill(rec: CellRecord): void {
     const key = cellKey(rec.sheet, rec.row, rec.col);
     const rect = rec.spill ?? rec.spillAttempt;
     if (rect) {
       const sheetMap = this.sheets.get(rec.sheet);
-      for (let r = rec.row; r < rec.row + rect.rows; r += 1) {
-        for (let c = rec.col; c < rec.col + rect.cols; c += 1) {
-          if (r === rec.row && c === rec.col) continue;
-          const covered = sheetMap?.get(cellKey(rec.sheet, r, c));
-          if (covered?.spillOwner === key) covered.spillOwner = undefined;
-        }
-      }
+      this.forEachRectCell(rec, rect, (r, c) => {
+        const covered = sheetMap?.get(cellKey(rec.sheet, r, c));
+        if (covered?.spillOwner === key) covered.spillOwner = undefined;
+      });
     }
     rec.spill = undefined;
     rec.spillCycle = false;
@@ -477,15 +481,12 @@ export class Workbook implements WorkbookReader {
     const ownerKey = cellKey(rec.sheet, rec.row, rec.col);
     for (const rect of rects) {
       if (!rect) continue;
-      for (let r = rec.row; r < rec.row + rect.rows; r += 1) {
-        for (let c = rec.col; c < rec.col + rect.cols; c += 1) {
-          if (r === rec.row && c === rec.col) continue;
-          const key = cellKey(rec.sheet, r, c);
-          if (seen.has(key)) continue;
-          seen.add(key);
-          this.markDependentsDirty(rec.sheet, r, c, ownerKey);
-        }
-      }
+      this.forEachRectCell(rec, rect, (r, c) => {
+        const key = cellKey(rec.sheet, r, c);
+        if (seen.has(key)) return;
+        seen.add(key);
+        this.markDependentsDirty(rec.sheet, r, c, ownerKey);
+      });
     }
   }
 
@@ -542,15 +543,9 @@ export class Workbook implements WorkbookReader {
     // Spill cycle: the result depended on a cell inside its own rectangle.
     let spillCycle = inCycle;
     if (!spillCycle) {
-      for (let r = rec.row; r < rec.row + rows && !spillCycle; r += 1) {
-        for (let c = rec.col; c < rec.col + cols; c += 1) {
-          if (r === rec.row && c === rec.col) continue;
-          if (frame.has(cellKey(rec.sheet, r, c))) {
-            spillCycle = true;
-            break;
-          }
-        }
-      }
+      this.forEachRectCell(rec, attempt, (r, c) => {
+        if (frame.has(cellKey(rec.sheet, r, c))) spillCycle = true;
+      });
     }
     this.teardownSpill(rec);
     rec.spillAttempt = attempt;
@@ -582,28 +577,24 @@ export class Workbook implements WorkbookReader {
 
   private claimSpillCells(rec: CellRecord, rect: { rows: number; cols: number }): void {
     const key = cellKey(rec.sheet, rec.row, rec.col);
-    for (let r = rec.row; r < rec.row + rect.rows; r += 1) {
-      for (let c = rec.col; c < rec.col + rect.cols; c += 1) {
-        if (r === rec.row && c === rec.col) continue;
-        this.record(rec.sheet, r, c).spillOwner = key;
-      }
-    }
+    this.forEachRectCell(rec, rect, (r, c) => {
+      this.record(rec.sheet, r, c).spillOwner = key;
+    });
   }
 
   private spillObstructed(rec: CellRecord, rect: { rows: number; cols: number }): boolean {
     const key = cellKey(rec.sheet, rec.row, rec.col);
     const sheetMap = this.sheets.get(rec.sheet);
-    for (let r = rec.row; r < rec.row + rect.rows; r += 1) {
-      for (let c = rec.col; c < rec.col + rect.cols; c += 1) {
-        if (r === rec.row && c === rec.col) continue;
-        const other = sheetMap?.get(cellKey(rec.sheet, r, c));
-        if (!other) continue;
-        if (other.spillOwner !== undefined && other.spillOwner !== key) return true;
-        if (other.formula !== undefined || other.parseError) return true;
-        if (other.literal.kind !== "empty") return true;
-      }
-    }
-    return false;
+    let obstructed = false;
+    this.forEachRectCell(rec, rect, (r, c) => {
+      if (obstructed) return;
+      const other = sheetMap?.get(cellKey(rec.sheet, r, c));
+      if (!other) return;
+      if (other.spillOwner !== undefined && other.spillOwner !== key) obstructed = true;
+      else if (other.formula !== undefined || other.parseError) obstructed = true;
+      else if (other.literal.kind !== "empty") obstructed = true;
+    });
+    return obstructed;
   }
 
   // --- dependency management ----------------------------------------------
@@ -701,15 +692,12 @@ export class Workbook implements WorkbookReader {
         // enqueue the anchor's rectangle so they are dirtied too.
         const rect = dep.spill ?? dep.spillAttempt;
         if (rect) {
-          for (let rr = dep.row; rr < dep.row + rect.rows; rr += 1) {
-            for (let cc = dep.col; cc < dep.col + rect.cols; cc += 1) {
-              if (rr === dep.row && cc === dep.col) continue;
-              const cellK = cellKey(dep.sheet, rr, cc);
-              if (seen.has(cellK)) continue;
-              seen.add(cellK);
-              queue.push({ sheet: dep.sheet, row: rr, col: cc });
-            }
-          }
+          this.forEachRectCell(dep, rect, (rr, cc) => {
+            const cellK = cellKey(dep.sheet, rr, cc);
+            if (seen.has(cellK)) return;
+            seen.add(cellK);
+            queue.push({ sheet: dep.sheet, row: rr, col: cc });
+          });
         }
       }
     }
