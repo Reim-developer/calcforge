@@ -1,7 +1,8 @@
 # calcforge
 
 TypeScript spreadsheet formula engine: typed workbook API, dependency-graph
-recalculation, Excel-compatible function library, zero runtime dependencies.
+recalculation, Excel-compatible function library. Single runtime
+dependency: fflate (ZIP/inflate for the XLSX reader).
 
 ## Motivation
 

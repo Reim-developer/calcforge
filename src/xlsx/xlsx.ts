@@ -8,8 +8,8 @@
  * formulas, and cached results. Sufficient to load workbooks for
  * calculation and differential testing; styling and charts are ignored.
  * Decision: XLSX import ships in the core package (not a separate entry
- * point) because the ZIP/inflate implementation is small, synchronous,
- * and dependency-free.
+ * point); ZIP and inflate are provided by fflate, the package's single
+ * runtime dependency.
  */
 import { unzip } from "./zip";
 import { bool, EMPTY, err, num, str, type CellValue, type ErrorCode } from "../engine/types";

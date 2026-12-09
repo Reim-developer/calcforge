@@ -15,7 +15,7 @@
 - Typed function registry: implementation signatures derive from
   argument-kind tuples at compile time.
 - XLSX reader: workbook structure, shared strings, formulas, cached
-  values. Dependency-free ZIP and inflate implementation.
+  values. ZIP and inflate provided by fflate.
 - Excel 1900 date serials including the fictitious 1900-02-29.
-- Dual ESM and CJS builds with TypeScript declarations. Zero runtime
-  dependencies.
+- Dual ESM and CJS builds with TypeScript declarations. Single
+  runtime dependency: fflate.

@@ -89,4 +89,4 @@ export {
   type WorkbookOptions,
 } from "./engine/workbook";
 export { readXlsx, workbookFromXlsx, type XlsxCell, type XlsxWorkbookData } from "./xlsx/xlsx";
-export { inflate, unzip, type ZipEntry } from "./xlsx/zip";
+export { inflate, unzip, ZipError, type ZipEntry } from "./xlsx/zip";

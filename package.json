@@ -1,5 +1,5 @@
 {
-  "description": "TypeScript spreadsheet formula engine: typed workbook API, dependency-graph recalculation, Excel-compatible function library, zero runtime dependencies.",
+  "description": "TypeScript spreadsheet formula engine: typed workbook API, dependency-graph recalculation, Excel-compatible function library. Single runtime dependency: fflate.",
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@formulajs/formulajs": "^4.6.1",
@@ -66,5 +66,8 @@
   "sideEffects": false,
   "type": "module",
   "types": "./dist/index.d.ts",
-  "version": "0.1.0"
+  "version": "0.1.0",
+  "dependencies": {
+    "fflate": "^0.8.4"
+  }
 }
