@@ -1311,10 +1311,7 @@ export class Workbook implements WorkbookReader {
       const sheetMap = this.sheets.get(sheet);
       if (!sheetMap) return false;
       for (const other of sheetMap.values()) {
-        if (
-          other.volatileAffected &&
-          rangeContains(normalized, sheet, other.row, other.col)
-        ) {
+        if (other.volatileAffected && rangeContains(normalized, sheet, other.row, other.col)) {
           return true;
         }
       }

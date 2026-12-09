@@ -215,7 +215,14 @@ export const lookupFunctions: FunctionDef[] = [
             values.push(range.values[area.offset + r * range.cols + c] ?? EMPTY);
           }
         }
-        range = makeRange(area.rows, area.cols, values, range.originRow, range.originCol, range.sheet);
+        range = makeRange(
+          area.rows,
+          area.cols,
+          values,
+          range.originRow,
+          range.originCol,
+          range.sheet,
+        );
       } else if (areaNode) {
         const areaV = scalarize(ctx.evaluate(areaNode), ctx.originRow, ctx.originCol);
         const areaN = toNumber(areaV);

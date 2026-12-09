@@ -700,5 +700,13 @@ function stackBlocks(blocks: readonly RangeValue[]): EvalValue {
       }
     }
   }
-  return makeRange(values.length / cols, cols, values, first.originRow, first.originCol, first.sheet, areas);
+  return makeRange(
+    values.length / cols,
+    cols,
+    values,
+    first.originRow,
+    first.originCol,
+    first.sheet,
+    areas,
+  );
 }

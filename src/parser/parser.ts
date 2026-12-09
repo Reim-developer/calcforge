@@ -119,7 +119,14 @@ interface Token {
 
 class Lexer {
   private i = 0;
-  readonly token: Token = { kind: T_EOF, text: "", pos: 0, sheetId: -1, sheetToId: -1, wsBefore: false };
+  readonly token: Token = {
+    kind: T_EOF,
+    text: "",
+    pos: 0,
+    sheetId: -1,
+    sheetToId: -1,
+    wsBefore: false,
+  };
   private pendingWs = false;
 
   constructor(private readonly src: string) {}

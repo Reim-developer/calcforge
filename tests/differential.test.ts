@@ -630,7 +630,9 @@ describe("spec-derived volatile and reference-operator cases (Excel semantics)",
     expect(die.kind === "number" && die.value >= 1 && die.value <= 6).toBe(true);
     wb.recalculate();
     const second = wb.getValue("Sheet1", "A1");
-    expect(second.kind === "number" && second.value !== (first.kind === "number" ? first.value : -1)).toBe(true);
+    expect(
+      second.kind === "number" && second.value !== (first.kind === "number" ? first.value : -1),
+    ).toBe(true);
   });
 
   it("OFFSET spills and INDIRECT follows re-targeting", () => {
@@ -655,7 +657,7 @@ describe("spec-derived volatile and reference-operator cases (Excel semantics)",
     const wb = base();
     wb.setFormula("Sheet1", "D1", "(A1:A2,B1:B2)+1");
     expect(describeValue(wb.getValue("Sheet1", "D1"))).toBe("#VALUE!");
-    wb.setFormula("Sheet1", "D2", 'INDEX((A1:A2,B1:B2),2,1,2)');
+    wb.setFormula("Sheet1", "D2", "INDEX((A1:A2,B1:B2),2,1,2)");
     expect(describeValue(wb.getValue("Sheet1", "D2"))).toBe('"y"');
     wb.setFormula("Sheet1", "D3", "INDEX((A1:A2,B1:B2),1,1)");
     expect(describeValue(wb.getValue("Sheet1", "D3"))).toBe("#VALUE!");
