@@ -1,1 +1,60 @@
-{"description":"TypeScript spreadsheet formula engine: typed workbook API, dependency-graph recalculation, Excel-compatible function library, zero runtime dependencies.","devDependencies":{"@types/node":"^22.0.0","typescript":"^5.7.0","vitest":"^2.1.0"},"engines":{"node":">=18"},"exports":{".":{"import":"./dist/esm/index.js","require":"./dist/cjs/index.js","types":"./dist/esm/index.d.ts"}},"files":["dist","LICENSE","NOTICE","README.md"],"keywords":["spreadsheet","formula","excel","calc","workbook","typescript"],"license":"Apache-2.0","main":"./dist/cjs/index.js","module":"./dist/esm/index.js","name":"calcforge","repository":{"type":"git","url":"git+https://github.com/Reim-developer/calcforge.git"},"scripts":{"bench":"vitest bench --run","build":"tsc -p tsconfig.esm.json && tsc -p tsconfig.cjs.json && node scripts/fix-cjs.mjs","corpus":"python3 scripts/generate-corpus.py","lint":"tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit","test":"vitest run","test:watch":"vitest","typecheck":"tsc -p tsconfig.json --noEmit"},"sideEffects":false,"type":"module","types":"./dist/esm/index.d.ts","version":"0.1.0"}
+{
+  "description": "TypeScript spreadsheet formula engine: typed workbook API, dependency-graph recalculation, Excel-compatible function library, zero runtime dependencies.",
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^22.0.0",
+    "eslint": "^10.16.0",
+    "eslint-config-prettier": "^10.2.0",
+    "prettier": "^3.10.2",
+    "typescript": "^5.7.0",
+    "typescript-eslint": "^8.75.0",
+    "vitest": "^2.1.0"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "exports": {
+    ".": {
+      "import": "./dist/esm/index.js",
+      "require": "./dist/cjs/index.js",
+      "types": "./dist/esm/index.d.ts"
+    }
+  },
+  "files": [
+    "dist",
+    "LICENSE",
+    "NOTICE",
+    "README.md"
+  ],
+  "keywords": [
+    "spreadsheet",
+    "formula",
+    "excel",
+    "calc",
+    "workbook",
+    "typescript"
+  ],
+  "license": "Apache-2.0",
+  "main": "./dist/cjs/index.js",
+  "module": "./dist/esm/index.js",
+  "name": "calcforge",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Reim-developer/calcforge.git"
+  },
+  "scripts": {
+    "bench": "vitest bench --run",
+    "build": "rm -rf dist && tsc -p tsconfig.esm.json && tsc -p tsconfig.cjs.json && node scripts/fix-cjs.mjs",
+    "corpus": "python3 scripts/generate-corpus.py",
+    "lint": "eslint . && prettier --check .",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint:fix": "eslint . --fix && prettier --write .",
+    "format": "prettier --write ."
+  },
+  "sideEffects": false,
+  "type": "module",
+  "types": "./dist/esm/index.d.ts",
+  "version": "0.1.0"
+}

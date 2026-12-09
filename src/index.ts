@@ -1,3 +1,8 @@
+/**
+ * @license
+ * Copyright 2026 Scheherazade
+ * SPDX-License-Identifier: Apache-2.0
+ */
 export {
   cellAddress,
   col,
@@ -13,10 +18,18 @@ export {
   type ColIndex,
   type RangeCoord,
   type RowIndex,
-} from "./address.js";
-export type { Node, Precedents } from "./ast.js";
-export { collectPrecedents } from "./ast.js";
-export { compareValues, numberToText, parseNumberText, scalarize, toBoolean, toNumber, toText } from "./coercion.js";
+} from "./parser/address.js";
+export type { Node, Precedents } from "./parser/ast.js";
+export { collectPrecedents } from "./parser/ast.js";
+export {
+  compareValues,
+  numberToText,
+  parseNumberText,
+  scalarize,
+  toBoolean,
+  toNumber,
+  toText,
+} from "./engine/coercion.js";
 export {
   dateToSerial,
   parseDateText,
@@ -27,8 +40,8 @@ export {
   ymdToSerial,
   type Hms,
   type Ymd,
-} from "./dates.js";
-export { Evaluator, type WorkbookReader } from "./evaluator.js";
+} from "./engine/dates.js";
+export { Evaluator, type WorkbookReader } from "./engine/evaluator.js";
 export {
   defineFunction,
   defineLazyFunction,
@@ -39,7 +52,7 @@ export {
   type EvalContext,
   type FunctionDef,
 } from "./functions/registry.js";
-export { parseFormula, FormulaParseError, type ParseOptions } from "./parser.js";
+export { parseFormula, FormulaParseError, type ParseOptions } from "./parser/parser.js";
 export {
   assertNever,
   bool,
@@ -63,13 +76,13 @@ export {
   type ErrorCode,
   type EvalValue,
   type RangeValue,
-} from "./types.js";
+} from "./engine/types.js";
 export {
   defaultRegistry,
   Sheet,
   Workbook,
   WorkbookBuilder,
   type WorkbookOptions,
-} from "./workbook.js";
-export { readXlsx, workbookFromXlsx, type XlsxCell, type XlsxWorkbookData } from "./xlsx.js";
-export { inflate, unzip, type ZipEntry } from "./zip.js";
+} from "./engine/workbook.js";
+export { readXlsx, workbookFromXlsx, type XlsxCell, type XlsxWorkbookData } from "./xlsx/xlsx.js";
+export { inflate, unzip, type ZipEntry } from "./xlsx/zip.js";

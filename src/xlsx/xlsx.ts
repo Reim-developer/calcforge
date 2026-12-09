@@ -1,4 +1,9 @@
 /**
+ * @license
+ * Copyright 2026 Scheherazade
+ * SPDX-License-Identifier: Apache-2.0
+ */
+/**
  * Minimal XLSX reader: workbook structure, shared strings, cell values,
  * formulas, and cached results. Sufficient to load workbooks for
  * calculation and differential testing; styling and charts are ignored.
@@ -7,16 +12,8 @@
  * and dependency-free.
  */
 import { unzip } from "./zip.js";
-import {
-  bool,
-  EMPTY,
-  err,
-  num,
-  str,
-  type CellValue,
-  type ErrorCode,
-} from "./types.js";
-import { Workbook, type WorkbookOptions } from "./workbook.js";
+import { bool, EMPTY, err, num, str, type CellValue, type ErrorCode } from "../engine/types.js";
+import { Workbook, type WorkbookOptions } from "../engine/workbook.js";
 
 export interface XlsxCell {
   readonly sheet: string;
@@ -36,7 +33,9 @@ function decodeXml(text: string): string {
     .replace(/&gt;/g, ">")
     .replace(/&quot;/g, '"')
     .replace(/&apos;/g, "'")
-    .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex: string) => String.fromCodePoint(Number.parseInt(hex, 16)))
+    .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex: string) =>
+      String.fromCodePoint(Number.parseInt(hex, 16)),
+    )
     .replace(/&#(\d+);/g, (_m, dec: string) => String.fromCodePoint(Number.parseInt(dec, 10)))
     .replace(/&amp;/g, "&");
 }
@@ -156,6 +155,7 @@ export function readXlsx(data: Uint8Array): XlsxWorkbookData {
           case "e":
             cached = errorFromText(rawValue);
             break;
+          case undefined:
           default: {
             const n = Number(rawValue);
             cached = Number.isFinite(n) ? num(n) : str(rawValue);

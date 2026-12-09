@@ -1,4 +1,9 @@
 /**
+ * @license
+ * Copyright 2026 Scheherazade
+ * SPDX-License-Identifier: Apache-2.0
+ */
+/**
  * Workbook: sheets of cells, formula parsing, dependency graph with
  * incremental recalculation, and cycle detection.
  *
@@ -19,19 +24,19 @@ import {
   type CellAddress,
   type CellCoord,
   type RangeCoord,
-} from "./address.js";
-import { collectPrecedents, type Node, type Precedents } from "./ast.js";
+} from "../parser/address.js";
+import { collectPrecedents, type Node, type Precedents } from "../parser/ast.js";
 import { scalarize } from "./coercion.js";
 import { Evaluator, type WorkbookReader } from "./evaluator.js";
-import { datetimeFunctions } from "./functions/datetime.js";
-import { infoFunctions } from "./functions/info.js";
-import { logicalFunctions } from "./functions/logical.js";
-import { lookupFunctions } from "./functions/lookup.js";
-import { mathFunctions } from "./functions/math.js";
-import { FunctionRegistry } from "./functions/registry.js";
-import { statisticalFunctions } from "./functions/statistical.js";
-import { textFunctions } from "./functions/text.js";
-import { parseFormula } from "./parser.js";
+import { datetimeFunctions } from "../functions/datetime.js";
+import { infoFunctions } from "../functions/info.js";
+import { logicalFunctions } from "../functions/logical.js";
+import { lookupFunctions } from "../functions/lookup.js";
+import { mathFunctions } from "../functions/math.js";
+import { FunctionRegistry } from "../functions/registry.js";
+import { statisticalFunctions } from "../functions/statistical.js";
+import { textFunctions } from "../functions/text.js";
+import { parseFormula } from "../parser/parser.js";
 import {
   CYCLE_ERR,
   EMPTY,
@@ -158,9 +163,7 @@ export class Workbook implements WorkbookReader {
   defineName(name: string, value: CellInput | EvalValue): void {
     this.definedNames.set(
       name.toUpperCase(),
-      typeof value === "object" && value !== null && "kind" in value
-        ? (value as EvalValue)
-        : toCellValue(value as CellInput),
+      typeof value === "object" && value !== null && "kind" in value ? value : toCellValue(value),
     );
   }
 
@@ -271,7 +274,13 @@ export class Workbook implements WorkbookReader {
     if (!rec.ast) return rec.literal;
     this.evaluating.add(key);
     try {
-      const ctx = this.evaluator.makeContext(rec.sheet, rec.row, rec.col, this.nowFn, this.randomFn);
+      const ctx = this.evaluator.makeContext(
+        rec.sheet,
+        rec.row,
+        rec.col,
+        this.nowFn,
+        this.randomFn,
+      );
       const result = this.evaluator.evaluate(rec.ast, ctx);
       let value = scalarize(result, rec.row, rec.col);
       if (this.cycleMembers.has(key)) {
@@ -307,7 +316,12 @@ export class Workbook implements WorkbookReader {
         case "array":
           for (const r of n.rows) for (const c of r) walk(c);
           break;
-        default:
+        case "literal":
+        case "reference":
+        case "range":
+        case "name":
+        case "missing":
+        case "error":
           break;
       }
     };
@@ -395,7 +409,11 @@ export class Workbook implements WorkbookReader {
   }
 
   /** Evaluate a standalone formula against this workbook. */
-  evaluateFormula(formula: string, sheet = "Sheet1", origin: CellCoord = { row: 1 as never, col: 1 as never }): CellValue {
+  evaluateFormula(
+    formula: string,
+    sheet = "Sheet1",
+    origin: CellCoord = { row: 1 as never, col: 1 as never },
+  ): CellValue {
     const body = formula.startsWith("=") ? formula.slice(1) : formula;
     let ast: Node;
     try {
@@ -403,7 +421,13 @@ export class Workbook implements WorkbookReader {
     } catch {
       return NAME_ERR;
     }
-    const ctx = this.evaluator.makeContext(sheet, origin.row, origin.col, this.nowFn, this.randomFn);
+    const ctx = this.evaluator.makeContext(
+      sheet,
+      origin.row,
+      origin.col,
+      this.nowFn,
+      this.randomFn,
+    );
     return scalarize(this.evaluator.evaluate(ast, ctx), origin.row, origin.col);
   }
 
@@ -431,9 +455,12 @@ export class WorkbookBuilder<S extends string = never> {
     this.workbook = new Workbook(options);
   }
 
+  // The return type widens the tracked sheet-name union to S | N; the
+  // polymorphic `this` type cannot express that widening.
+  // eslint-disable-next-line @typescript-eslint/prefer-return-this-type
   addSheet<N extends string>(name: N): WorkbookBuilder<S | N> {
     this.workbook.addSheet(name);
-    return this as unknown as WorkbookBuilder<S | N>;
+    return this;
   }
 
   sheet(name: S): Sheet {

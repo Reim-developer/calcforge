@@ -1,1 +1,0 @@
-{"compilerOptions":{"module":"ESNext","moduleResolution":"Bundler","noEmit":true,"rootDir":".","types":["node","vitest/globals"]},"extends":"./tsconfig.json","include":["src","tests","examples"]}

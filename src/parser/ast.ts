@@ -1,9 +1,12 @@
+/**
+ * @license
+ * Copyright 2026 Scheherazade
+ * SPDX-License-Identifier: Apache-2.0
+ */
 import type { CellCoord, RangeCoord } from "./address.js";
-import type { CellValue } from "./types.js";
+import type { CellValue } from "../engine/types.js";
 
-export type BinaryOp =
-  | "+" | "-" | "*" | "/" | "^" | "&"
-  | "=" | "<>" | "<" | "<=" | ">" | ">=";
+export type BinaryOp = "+" | "-" | "*" | "/" | "^" | "&" | "=" | "<>" | "<" | "<=" | ">" | ">=";
 
 export type Node =
   | { readonly type: "literal"; readonly value: CellValue }
@@ -51,7 +54,9 @@ export function collectPrecedents(node: Node): Precedents {
       case "array":
         for (const r of n.rows) for (const c of r) walk(c);
         break;
-      default:
+      case "literal":
+      case "missing":
+      case "error":
         break;
     }
   };

@@ -1,4 +1,9 @@
 /**
+ * @license
+ * Copyright 2026 Scheherazade
+ * SPDX-License-Identifier: Apache-2.0
+ */
+/**
  * Formula parser. Excel precedence (tightest last in this list is loosest):
  * reference/range, unary minus, percent, exponentiation (left-associative
  * in Excel), multiplication/division, addition/subtraction, concatenation,
@@ -18,7 +23,7 @@ import {
   type RangeCoord,
 } from "./address.js";
 import type { BinaryOp, Node } from "./ast.js";
-import { bool, err, num, str, type CellValue } from "./types.js";
+import { bool, err, num, str, type CellValue } from "../engine/types.js";
 
 export class FormulaParseError extends Error {
   readonly position: number;
@@ -30,9 +35,21 @@ export class FormulaParseError extends Error {
 
 interface Token {
   readonly kind:
-    | "number" | "string" | "ident" | "ref" | "sheetRef"
-    | "op" | "lparen" | "rparen" | "comma" | "colon"
-    | "lbrace" | "rbrace" | "semicolon" | "percent" | "eof";
+    | "number"
+    | "string"
+    | "ident"
+    | "ref"
+    | "sheetRef"
+    | "op"
+    | "lparen"
+    | "rparen"
+    | "comma"
+    | "colon"
+    | "lbrace"
+    | "rbrace"
+    | "semicolon"
+    | "percent"
+    | "eof";
   readonly text: string;
   readonly pos: number;
   readonly sheet?: string;
@@ -67,7 +84,7 @@ function lex(src: string): Token[] {
             break;
           }
         } else {
-          s += src[i];
+          s += src[i] ?? "";
           i += 1;
         }
       }
@@ -88,7 +105,7 @@ function lex(src: string): Token[] {
             break;
           }
         } else {
-          s += src[i];
+          s += src[i] ?? "";
           i += 1;
         }
       }
@@ -108,21 +125,21 @@ function lex(src: string): Token[] {
           if (seenDot) break;
           seenDot = true;
         }
-        s += src[i];
+        s += src[i] ?? "";
         i += 1;
       }
       if (src[i] === "e" || src[i] === "E") {
         let j = i + 1;
         if (src[j] === "+" || src[j] === "-") j += 1;
         if (/[0-9]/.test(src[j] ?? "")) {
-          s += src[i];
+          s += src[i] ?? "";
           i += 1;
           if (src[i] === "+" || src[i] === "-") {
-            s += src[i];
+            s += src[i] ?? "";
             i += 1;
           }
           while (i < src.length && /[0-9]/.test(src[i] ?? "")) {
-            s += src[i];
+            s += src[i] ?? "";
             i += 1;
           }
         }
@@ -135,7 +152,7 @@ function lex(src: string): Token[] {
       let s = "#";
       i += 1;
       while (i < src.length && /[A-Za-z0-9/.!?]/.test(src[i] ?? "")) {
-        s += src[i];
+        s += src[i] ?? "";
         i += 1;
       }
       push("ident", s, start);
@@ -144,8 +161,19 @@ function lex(src: string): Token[] {
     if (REF_START.test(ch)) {
       let s = "";
       while (i < src.length && /[A-Za-z0-9_.$]/.test(src[i] ?? "")) {
-        s += src[i];
+        s += src[i] ?? "";
         i += 1;
+      }
+      // R1C1 relative references contain bracketed offsets: R[-1]C[2].
+      while (src[i] === "[") {
+        const close = src.indexOf("]", i);
+        if (close < 0) break;
+        s += src.slice(i, close + 1);
+        i = close + 1;
+        while (i < src.length && /[A-Za-z0-9_.$]/.test(src[i] ?? "")) {
+          s += src[i] ?? "";
+          i += 1;
+        }
       }
       if (src[i] === "!") {
         // Unquoted sheet name; may include trailing digits handled above.
@@ -236,9 +264,9 @@ export interface ParseOptions {
 }
 
 class Parser {
-  private tokens: Token[];
+  private readonly tokens: Token[];
   private pos = 0;
-  private origin: CellCoord;
+  private readonly origin: CellCoord;
 
   constructor(src: string, options: ParseOptions) {
     this.tokens = lex(src);
@@ -258,7 +286,10 @@ class Parser {
   private expect(kind: Token["kind"]): Token {
     const t = this.next();
     if (t.kind !== kind) {
-      throw new FormulaParseError(`expected ${kind}, got ${t.kind} ${JSON.stringify(t.text)}`, t.pos);
+      throw new FormulaParseError(
+        `expected ${kind}, got ${t.kind} ${JSON.stringify(t.text)}`,
+        t.pos,
+      );
     }
     return t;
   }
@@ -375,7 +406,15 @@ class Parser {
         return this.parseReferenceRest(t.sheet);
       case "ident":
         return this.parseIdent(t);
-      default:
+      case "op":
+      case "rparen":
+      case "comma":
+      case "colon":
+      case "rbrace":
+      case "semicolon":
+      case "percent":
+      case "ref":
+      case "eof":
         throw new FormulaParseError(`unexpected token ${JSON.stringify(t.text)}`, t.pos);
     }
   }
@@ -447,7 +486,11 @@ class Parser {
         }
       }
       this.expect("rparen");
-      return { type: "call", name: up, args };
+      return {
+        type: "call",
+        name: up.replace(/^_XLFN\._XLWS\./, "").replace(/^_XLFN\./, ""),
+        args,
+      };
     }
     if (up === "TRUE") return { type: "literal", value: bool(true) };
     if (up === "FALSE") return { type: "literal", value: bool(false) };
@@ -502,9 +545,10 @@ class Parser {
     return { type: "reference", sheet, coord };
   }
 
-  private parseRangeEnd(
-    sheet: string | undefined,
-  ): { coord: CellCoord; sheet: string | undefined } {
+  private parseRangeEnd(sheet: string | undefined): {
+    coord: CellCoord;
+    sheet: string | undefined;
+  } {
     let endSheet = sheet;
     let t = this.next();
     if (t.kind === "sheetRef") {

@@ -1,13 +1,11 @@
-import { numberToText, parseNumberText, scalarize, toText } from "../coercion.js";
-import { serialToHms, serialToYmd } from "../dates.js";
-import {
-  EMPTY,
-  num,
-  str,
-  VALUE_ERR,
-  type CellValue,
-  type RangeValue,
-} from "../types.js";
+/**
+ * @license
+ * Copyright 2026 Scheherazade
+ * SPDX-License-Identifier: Apache-2.0
+ */
+import { numberToText, parseNumberText, scalarize, toText } from "../engine/coercion.js";
+import { serialToHms, serialToYmd } from "../engine/dates.js";
+import { EMPTY, num, str, VALUE_ERR, type CellValue, type RangeValue } from "../engine/types.js";
 import { defineFunction, type FunctionDef } from "./registry.js";
 
 function intArg(n: number): number {
@@ -64,21 +62,20 @@ export function formatWithMask(value: number, mask: string): string {
   const decimals = (() => {
     const dot = section.indexOf(".");
     if (dot < 0) return 0;
-    const after = section.slice(dot + 1).match(/^[0#?]+/)?.[0] ?? "";
+    const after = /^[0#?]+/.exec(section.slice(dot + 1))?.[0] ?? "";
     return after.length;
   })();
   const thousands = section.includes(",");
   const fixed = v.toFixed(decimals);
-  let [intPart, fracPart] = fixed.split(".");
+  const [intPartRaw, fracPart] = fixed.split(".");
+  let intPart = intPartRaw;
   intPart = intPart ?? "0";
   if (thousands) {
     intPart = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
   }
   // Preserve literal prefix/suffix characters (currency etc.).
-  const core = section.replace(/[^0#.,%]/g, "");
-  void core;
-  const prefix = section.match(/^[^0#.,%]*/)?.[0] ?? "";
-  const suffix = section.match(/[^0#.,%]*$/)?.[0] ?? "";
+  const prefix = /^[^0#.,%]*/.exec(section)?.[0] ?? "";
+  const suffix = /[^0#.,%]*$/.exec(section)?.[0] ?? "";
   let body = fracPart !== undefined && decimals > 0 ? `${intPart}.${fracPart}` : intPart;
   if (percent) body += "%";
   const sign = value < 0 && sections.length <= 1 ? "-" : "";
@@ -167,13 +164,28 @@ export const textFunctions: FunctionDef[] = [
     },
   }),
   defineFunction({ name: "LEN", args: ["string"] as const, impl: (_c, s) => num(s.length) }),
-  defineFunction({ name: "UPPER", args: ["string"] as const, impl: (_c, s) => str(s.toUpperCase()) }),
-  defineFunction({ name: "LOWER", args: ["string"] as const, impl: (_c, s) => str(s.toLowerCase()) }),
+  defineFunction({
+    name: "UPPER",
+    args: ["string"] as const,
+    impl: (_c, s) => str(s.toUpperCase()),
+  }),
+  defineFunction({
+    name: "LOWER",
+    args: ["string"] as const,
+    impl: (_c, s) => str(s.toLowerCase()),
+  }),
   defineFunction({
     name: "PROPER",
     args: ["string"] as const,
     impl: (_c, s) =>
-      str(s.toLowerCase().replace(/(^|[^A-Za-zÀ-ÿ])([a-zà-ÿ])/g, (_m, p1: string, p2: string) => p1 + p2.toUpperCase())),
+      str(
+        s
+          .toLowerCase()
+          .replace(
+            /(^|[^A-Za-zÀ-ÿ])([a-zà-ÿ])/g,
+            (_m, p1: string, p2: string) => p1 + p2.toUpperCase(),
+          ),
+      ),
   }),
   defineFunction({
     name: "TRIM",
@@ -288,6 +300,9 @@ export const textFunctions: FunctionDef[] = [
   defineFunction({
     name: "CLEAN",
     args: ["string"] as const,
+    // CLEAN removes control characters by definition, so the regex
+    // must name the control range.
+    // eslint-disable-next-line no-control-regex
     impl: (_c, s) => str(s.replace(/[\u0000-\u001f]/g, "")),
   }),
   defineFunction({

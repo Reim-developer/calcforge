@@ -1,10 +1,10 @@
-import { scalarize } from "../coercion.js";
-import {
-  bool,
-  EMPTY,
-  num,
-  type CellValue,
-} from "../types.js";
+/**
+ * @license
+ * Copyright 2026 Scheherazade
+ * SPDX-License-Identifier: Apache-2.0
+ */
+import { scalarize } from "../engine/coercion.js";
+import { bool, EMPTY, num, type CellValue } from "../engine/types.js";
 import { defineFunction, defineLazyFunction, type FunctionDef } from "./registry.js";
 
 function evalScalar(
@@ -109,7 +109,8 @@ export const infoFunctions: FunctionDef[] = [
           return num(v.value ? 1 : 0);
         case "error":
           return v;
-        default:
+        case "empty":
+        case "string":
           return num(0);
       }
     },

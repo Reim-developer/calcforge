@@ -1,4 +1,9 @@
 /**
+ * @license
+ * Copyright 2026 Scheherazade
+ * SPDX-License-Identifier: Apache-2.0
+ */
+/**
  * Excel 1900 date system. Serial 1 is 1900-01-01. Serial 60 is the
  * fictitious 1900-02-29 (Excel treats 1900 as a leap year); serials above
  * 60 are shifted by one day relative to the proleptic Gregorian calendar.
@@ -12,8 +17,8 @@ export interface Ymd {
 }
 
 const MS_PER_DAY = 86400000;
-/** Days from 1899-12-31 (serial 0) to the Unix epoch, proleptic Gregorian. */
-const EPOCH_OFFSET = 25569;
+/** Serial = utcDays + EPOCH_OFFSET, plus 1 on/after the fictitious 1900-02-29. */
+const EPOCH_OFFSET = 25568;
 
 function isLeap(year: number): boolean {
   return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
@@ -41,7 +46,6 @@ export function ymdToSerial(year: number, month: number, day: number): number {
   }
   if (y < 1900) return Number.NaN;
   // Excel treats 1900 as a leap year, so 1900-02-29 is a valid date there.
-  const maxDay = y === 1900 && m === 2 ? 29 : daysInMonth(y, m);
   let d = day;
   let yy = y;
   let mm = m;
@@ -61,7 +65,6 @@ export function ymdToSerial(year: number, month: number, day: number): number {
     }
     d += yy === 1900 && mm === 2 ? 29 : daysInMonth(yy, mm);
   }
-  void maxDay;
   if (yy === 1900 && mm === 2 && d === 29) return 60;
   const utc = Date.UTC(yy, mm - 1, d);
   let serial = Math.round(utc / MS_PER_DAY) + EPOCH_OFFSET;

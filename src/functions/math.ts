@@ -1,4 +1,9 @@
-import { DIV0, NUM_ERR, num, VALUE_ERR, type CellValue } from "../types.js";
+/**
+ * @license
+ * Copyright 2026 Scheherazade
+ * SPDX-License-Identifier: Apache-2.0
+ */
+import { DIV0, NUM_ERR, num, VALUE_ERR, type CellValue } from "../engine/types.js";
 import { defineFunction, type FunctionDef } from "./registry.js";
 
 function finite(n: number): CellValue {

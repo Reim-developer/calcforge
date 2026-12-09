@@ -1,7 +1,12 @@
-import { normalizeRange, type RangeCoord } from "./address.js";
-import type { Node } from "./ast.js";
+/**
+ * @license
+ * Copyright 2026 Scheherazade
+ * SPDX-License-Identifier: Apache-2.0
+ */
+import { normalizeRange, type RangeCoord } from "../parser/address.js";
+import type { Node } from "../parser/ast.js";
 import { arithmetic, compareOp, concatValues, scalarize, toBoolean, toNumber } from "./coercion.js";
-import type { EvalContext, FunctionRegistry } from "./functions/registry.js";
+import type { EvalContext, FunctionRegistry } from "../functions/registry.js";
 import {
   bool,
   CYCLE_ERR,
@@ -73,8 +78,6 @@ export class Evaluator {
       };
     }
     if (node.type === "name") {
-      const v = this.reader.resolveName(node.name);
-      void v;
       return undefined;
     }
     return undefined;
@@ -132,37 +135,101 @@ export class Evaluator {
             values.push(scalarize(this.evaluate(cell, ctx), ctx.originRow, ctx.originCol));
           }
         }
-        return { kind: "range", rows, cols, values, originRow: ctx.originRow, originCol: ctx.originCol, sheet: undefined };
+        return {
+          kind: "range",
+          rows,
+          cols,
+          values,
+          originRow: ctx.originRow,
+          originCol: ctx.originCol,
+          sheet: undefined,
+        };
       }
       case "unary": {
-        const operand = scalarize(this.evaluate(node.operand, ctx), ctx.originRow, ctx.originCol);
-        if (operand.kind === "error") return operand;
-        if (node.op === "%") {
-          const n = toNumber(operand);
-          return n.kind === "number" ? num(n.value / 100) : n;
+        const operandEval = this.evaluate(node.operand, ctx);
+        const applyUnary = (operand: CellValue): CellValue => {
+          if (operand.kind === "error") return operand;
+          if (node.op === "%") {
+            const n = toNumber(operand);
+            return n.kind === "number" ? num(n.value / 100) : n;
+          }
+          if (node.op === "-") {
+            const n = toNumber(operand);
+            return n.kind === "number" ? num(-n.value) : n;
+          }
+          return toNumber(operand);
+        };
+        if (operandEval.kind === "range") {
+          return {
+            ...operandEval,
+            values: operandEval.values.map(applyUnary),
+          };
         }
-        if (node.op === "-") {
-          const n = toNumber(operand);
-          return n.kind === "number" ? num(-n.value) : n;
-        }
-        return toNumber(operand);
+        return applyUnary(operandEval);
       }
       case "binary": {
-        const left = scalarize(this.evaluate(node.left, ctx), ctx.originRow, ctx.originCol);
-        const right = scalarize(this.evaluate(node.right, ctx), ctx.originRow, ctx.originCol);
-        switch (node.op) {
-          case "&":
-            return concatValues(left, right);
-          case "=":
-          case "<>":
-          case "<":
-          case "<=":
-          case ">":
-          case ">=":
-            return compareOp(node.op, left, right);
-          default:
-            return arithmetic(node.op, left, right);
+        const leftEval = this.evaluate(node.left, ctx);
+        const rightEval = this.evaluate(node.right, ctx);
+        const applyBinary = (left: CellValue, right: CellValue): CellValue => {
+          switch (node.op) {
+            case "&":
+              return concatValues(left, right);
+            case "=":
+            case "<>":
+            case "<":
+            case "<=":
+            case ">":
+            case ">=":
+              return compareOp(node.op, left, right);
+            case "+":
+            case "-":
+            case "*":
+            case "/":
+            case "^":
+              return arithmetic(node.op, left, right);
+          }
+        };
+        if (leftEval.kind === "range" || rightEval.kind === "range") {
+          // Array broadcasting: scalar operands repeat; range shapes must
+          // match on each axis or be 1 on that axis.
+          const rows = Math.max(
+            leftEval.kind === "range" ? leftEval.rows : 1,
+            rightEval.kind === "range" ? rightEval.rows : 1,
+          );
+          const cols = Math.max(
+            leftEval.kind === "range" ? leftEval.cols : 1,
+            rightEval.kind === "range" ? rightEval.cols : 1,
+          );
+          const pick = (v: EvalValue, r: number, c: number): CellValue => {
+            if (v.kind !== "range") return v;
+            const rr = v.rows === 1 ? 0 : r;
+            const cc = v.cols === 1 ? 0 : c;
+            if (rr >= v.rows || cc >= v.cols) return VALUE_ERR;
+            return v.values[rr * v.cols + cc] ?? EMPTY;
+          };
+          const values: CellValue[] = [];
+          for (let r = 0; r < rows; r += 1) {
+            for (let c = 0; c < cols; c += 1) {
+              values.push(applyBinary(pick(leftEval, r, c), pick(rightEval, r, c)));
+            }
+          }
+          const origin =
+            leftEval.kind === "range"
+              ? leftEval
+              : rightEval.kind === "range"
+                ? rightEval
+                : undefined;
+          return {
+            kind: "range",
+            rows,
+            cols,
+            values,
+            originRow: origin?.originRow ?? ctx.originRow,
+            originCol: origin?.originCol ?? ctx.originCol,
+            sheet: origin?.sheet,
+          };
         }
+        return applyBinary(leftEval, rightEval);
       }
       case "call": {
         return this.registry.call(ctx, node.name, node.args);

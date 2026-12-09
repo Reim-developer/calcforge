@@ -1,4 +1,9 @@
 /**
+ * @license
+ * Copyright 2026 Scheherazade
+ * SPDX-License-Identifier: Apache-2.0
+ */
+/**
  * Cell addresses. Rows and columns are 1-based throughout the engine.
  * A1 notation is the primary surface; R1C1 is resolved against an origin
  * cell at parse time.

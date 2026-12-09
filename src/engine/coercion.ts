@@ -1,4 +1,9 @@
 /**
+ * @license
+ * Copyright 2026 Scheherazade
+ * SPDX-License-Identifier: Apache-2.0
+ */
+/**
  * Excel coercion and comparison semantics.
  *
  * - Arithmetic coerces text-numbers and booleans; empty acts as 0.
@@ -20,7 +25,6 @@ import {
   VALUE_ERR,
   type CellValue,
   type EvalValue,
-  type RangeValue,
 } from "./types.js";
 
 export function isError(v: CellValue): boolean {
@@ -194,7 +198,8 @@ export function compareValues(a: CellValue, b: CellValue): number | CellValue {
       const yv = (y as { value: boolean }).value;
       return x.value === yv ? 0 : x.value ? 1 : -1;
     }
-    default:
+    case "empty":
+    case "error":
       return 0;
   }
 }
@@ -278,7 +283,7 @@ export function compareOp(op: string, a: CellValue, b: CellValue): CellValue {
  */
 export function scalarize(v: EvalValue, originRow: number, originCol: number): CellValue {
   if (v.kind !== "range") return v;
-  const r = v as RangeValue;
+  const r = v;
   if (r.rows === 1 && r.cols === 1) return r.values[0] ?? EMPTY;
   const localRow = originRow - r.originRow;
   const localCol = originCol - r.originCol;

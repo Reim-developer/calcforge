@@ -1,0 +1,252 @@
+#!/usr/bin/env python3
+"""Generate the differential corpus.
+
+Each workbook is written with openpyxl (formulas without cached values),
+then recalculated by LibreOffice headless, which stores computed cached
+values. The resulting XLSX files under tests/corpus/ are the fixtures the
+test suite gates against: calcforge must reproduce every cached value.
+
+Usage: python3 scripts/generate-corpus.py
+Requires: openpyxl, soffice (LibreOffice) on PATH.
+"""
+import subprocess
+import sys
+from pathlib import Path
+
+from openpyxl import Workbook
+
+ROOT = Path(__file__).resolve().parent.parent
+CORPUS_DIR = ROOT / "tests" / "corpus"
+RAW_DIR = ROOT / "tests" / "corpus-raw"
+
+# Each workbook: {sheet: {address: value-or-formula}}
+WORKBOOKS: dict[str, dict[str, dict[str, object]]] = {
+    "math": {
+        "Sheet1": {
+            "A1": 10, "A2": 20, "A3": -5, "A4": 2.675, "A5": 7,
+            "B1": "=SUM(A1:A5)", "B2": "=PRODUCT(A1:A2)", "B3": "=ROUND(A4,2)",
+            "B4": "=ROUND(2.5,0)", "B5": "=ROUND(-2.5,0)", "B6": "=ROUNDUP(3.14159,2)",
+            "B7": "=ROUNDDOWN(3.14159,2)", "B8": "=ABS(A3)", "B9": "=MOD(10,3)",
+            "B10": "=MOD(-10,3)", "B11": "=POWER(2,10)", "B12": "=SQRT(144)",
+            "B13": "=SQRT(-1)", "B14": "=INT(-1.5)", "B15": "=TRUNC(8.9)",
+            "B16": "=SUMPRODUCT(A1:A2,A1:A2)", "B17": "=1/0", "B18": "=0/0",
+            "B19": "=2^3^2", "B20": "=-2^2", "B21": "=50%", "B22": "=A1+A2*2",
+            "B23": "=(A1+A2)*2", "B24": "=FACT(5)", "B25": "=GCD(12,18)",
+            "B26": "=LCM(4,6)", "B27": "=QUOTIENT(10,3)", "B28": "=SIGN(-8)",
+            "B29": "=EVEN(3)", "B30": "=ODD(4)", "B31": "=CEILING(4.2,1)",
+            "B32": "=FLOOR(4.8,1)", "B33": "=MROUND(10,3)", "B34": "=SUMSQ(3,4)",
+            "B35": "=LN(2.718281828459045)", "B36": "=LOG10(1000)", "B37": "=LOG(8,2)",
+            "B38": "=EXP(1)", "B39": "=PI()", "B40": "=SUM(A1:A5,100)",
+        }
+    },
+    "logical": {
+        "Sheet1": {
+            "A1": 5, "A2": 15,
+            "B1": '=IF(A1>10,"big","small")', "B2": '=IF(A2>10,"big","small")',
+            "B3": "=AND(TRUE,1=1)", "B4": "=OR(FALSE,2>1)", "B5": "=NOT(FALSE)",
+            "B6": '=IFERROR(1/0,"caught")', "B7": '=IFNA(NA(),"missing")',
+            "B8": '=IFS(A1>10,"a",A1>3,"b",TRUE,"c")', "B9": '=SWITCH(2,1,"one",2,"two","other")',
+            "B10": '=CHOOSE(2,"a","b","c")', "B11": "=IF(TRUE,1,1/0)",
+            "B12": "=IF(FALSE,1/0,2)", "B13": "=XOR(TRUE,FALSE)", "B14": "=TRUE()",
+            "B15": "=FALSE()", "B16": "=NA()", "B17": '=IF(A1=5,"five")',
+            "B18": "=IF(A1=6,\"six\")", "B19": "=AND(1,2,3)", "B20": "=OR(0,0)",
+        }
+    },
+    "text": {
+        "Sheet1": {
+            "A1": "Hello World", "A2": "  padded  text  ", "A3": "abcabc",
+            "B1": "=UPPER(A1)", "B2": "=LOWER(A1)", "B3": "=LEN(A1)",
+            "B4": "=LEFT(A1,5)", "B5": "=RIGHT(A1,5)", "B6": "=MID(A1,7,5)",
+            "B7": '=CONCAT(A1,"!")', "B8": '=TEXTJOIN("-",TRUE,"a","","b")',
+            "B9": '=TEXTJOIN("-",FALSE,"a","","b")', "B10": "=TRIM(A2)",
+            "B11": '=SUBSTITUTE(A3,"b","X")', "B12": '=SUBSTITUTE(A3,"b","X",2)',
+            "B13": '=FIND("o",A1)', "B14": '=SEARCH("WORLD",A1)',
+            "B15": '=FIND("z",A1)', "B16": '=EXACT("a","A")', "B17": '=EXACT("a","a")',
+            "B18": '=REPT("ab",3)', "B19": "=PROPER(\"hello world\")",
+            "B20": '=REPLACE(A1,7,5,"There")', "B21": "=CODE(\"A\")", "B22": "=CHAR(66)",
+            "B23": '=VALUE("42.5")', "B24": '=VALUE("abc")', "B25": '=TEXT(3.14159,"0.00")',
+            "B26": '=TEXT(0.5,"0%")', "B27": '=TEXT(1234.5,"#,##0.00")',
+            "B28": '=CONCATENATE("a","b","c")', "B29": "=LEFT(A1)", "B30": '=SEARCH("h?llo",A1)',
+            "B31": '=T(A1)', "B32": "=T(42)", "B33": '=FIXED(1234.567,2)',
+            "B34": '=DOLLAR(1234.5)', "B35": '=CLEAN("a"&CHAR(9)&"b")',
+        }
+    },
+    "lookup": {
+        "Data": {
+            "A1": "apple", "B1": 10, "A2": "banana", "B2": 20, "A3": "cherry", "B3": 30,
+            "A4": "date", "B4": 40, "D1": 1, "D2": 5, "D3": 10, "D4": 20,
+            "E1": "low", "E2": "mid", "E3": "high", "E4": "top",
+        },
+        "Sheet1": {
+            "A1": '=VLOOKUP("banana",Data!A1:B4,2,FALSE)',
+            "A2": '=VLOOKUP("fig",Data!A1:B4,2,FALSE)',
+            "A3": "=VLOOKUP(7,Data!D1:E4,2,TRUE)",
+            "A4": '=INDEX(Data!B1:B4,3)',
+            "A5": '=MATCH("cherry",Data!A1:A4,0)',
+            "A6": "=MATCH(12,Data!D1:D4,1)",
+            "A7": '=INDEX(Data!B1:B4,MATCH("date",Data!A1:A4,0))',
+            "A8": "=ROW(Data!B3)", "A9": "=COLUMN(Data!B3)",
+            "A10": "=ROWS(Data!A1:B4)", "A11": "=COLUMNS(Data!A1:B4)",
+            "A12": '=XLOOKUP("apple",Data!A1:A4,Data!B1:B4)',
+            "A13": '=XLOOKUP("fig",Data!A1:A4,Data!B1:B4,-1)',
+            "A14": "=OFFSET(Data!A1,2,1)",
+            "A15": '=HLOOKUP("banana",Data!A1:B4,2,FALSE)',
+        },
+    },
+    "statistical": {
+        "Sheet1": {
+            "A1": 10, "A2": 20, "A3": 30, "A4": 40, "A5": "text", "A6": 50,
+            "B1": "=AVERAGE(A1:A6)", "B2": "=MIN(A1:A6)", "B3": "=MAX(A1:A6)",
+            "B4": "=COUNT(A1:A6)", "B5": "=COUNTA(A1:A6)", "B6": "=MEDIAN(A1:A4)",
+            "B7": '=COUNTIF(A1:A6,">25")', "B8": '=SUMIF(A1:A6,">25")',
+            "B9": '=AVERAGEIF(A1:A6,">25")', "B10": '=COUNTIFS(A1:A6,">15",A1:A6,"<45")',
+            "B11": '=SUMIFS(A1:A6,A1:A6,">15",A1:A6,"<45")',
+            "B12": "=STDEV.S(A1:A4)", "B13": "=STDEV.P(A1:A4)",
+            "B14": "=VAR.S(A1:A4)", "B15": "=VAR.P(A1:A4)",
+            "B16": "=LARGE(A1:A6,2)", "B17": "=SMALL(A1:A6,2)",
+            "B18": "=RANK.EQ(30,A1:A6)", "B19": "=PERCENTILE.INC(A1:A4,0.5)",
+            "B20": '=COUNTIF(A1:A6,"text")', "B21": '=SUMIF(A1:A6,"<>text")',
+            "B22": "=MODE(A1:A4)", "B23": '=MAXIFS(A1:A6,A1:A6,"<45")',
+            "B24": '=MINIFS(A1:A6,A1:A6,">15")', "B25": "=COUNTBLANK(A1:A6)",
+        }
+    },
+    "datetime": {
+        "Sheet1": {
+            "B1": "=DATE(2024,1,15)", "B2": "=YEAR(B1)", "B3": "=MONTH(B1)",
+            "B4": "=DAY(B1)", "B5": "=DATE(1900,2,29)", "B6": "=DATE(1900,3,1)",
+            "B7": "=DATE(1900,2,28)", "B8": "=WEEKDAY(DATE(2024,1,15))",
+            "B9": "=WEEKDAY(DATE(2024,1,15),2)", "B10": "=EDATE(DATE(2024,1,31),1)",
+            "B11": "=EOMONTH(DATE(2024,2,10),0)", "B12": '=DATEDIF(DATE(2020,1,1),DATE(2024,1,1),"Y")',
+            "B13": '=DATEDIF(DATE(2020,1,15),DATE(2024,3,10),"M")',
+            "B14": '=DATEDIF(DATE(2024,1,1),DATE(2024,2,1),"D")',
+            "B15": "=TIME(13,30,0)", "B16": "=HOUR(B15)", "B17": "=MINUTE(B15)",
+            "B18": "=DATE(2024,13,1)", "B19": "=DATE(2024,1,32)",
+            "B20": "=DAYS(DATE(2024,2,1),DATE(2024,1,1))",
+            "B21": "=NETWORKDAYS(DATE(2024,1,1),DATE(2024,1,31))",
+            "B22": "=WORKDAY(DATE(2024,1,5),1)",
+            "B23": '=DATEVALUE("2024-01-15")', "B24": '=TIMEVALUE("13:30:00")',
+            "B25": "=WEEKDAY(DATE(1900,1,1))", "B26": "=WEEKDAY(DATE(1900,3,1))",
+            "B27": "=DATE(99,1,1)", "B28": '=TEXT(DATE(2024,1,15),"yyyy-mm-dd")',
+        }
+    },
+    "coercion": {
+        "Sheet1": {
+            "A1": "5", "A2": True, "A3": "abc",
+            "B1": "=A1+1", "B2": "=A2+1", "B3": "=A3+1", "B4": "=B99+1",
+            "B5": '=SUM(A1:A3)', "B6": '="5"*2', "B7": "=TRUE+TRUE",
+            "B8": '=1<"a"', "B9": '="a"<TRUE', "B10": '=1<TRUE',
+            "B11": '="ABC"="abc"', "B12": '=1="1"', "B13": "=B99=0",
+            "B14": '=B99=""', "B15": "=B99=FALSE", "B16": '="x"&1',
+            "B17": "=1&2", "B18": '="50%"*200', "B19": "=-TRUE",
+            "B20": '=" 3 "+1', "B21": "=FALSE<TRUE", "B22": '="b">"A"',
+            "B23": "=AVERAGE(B99)", "B24": "=SUM(B99)", "B25": '=COUNT("5",5)',
+        }
+    },
+    "errors": {
+        "Sheet1": {
+            "B1": "=ISERROR(1/0)", "B2": "=ISERR(1/0)", "B3": "=ISNA(NA())",
+            "B4": "=ISERR(NA())", "B5": "=ISNUMBER(42)", "B6": '=ISTEXT("x")',
+            "B7": "=ISLOGICAL(TRUE)", "B8": "=ISBLANK(B99)", "B9": "=TYPE(42)",
+            "B10": '=TYPE("x")', "B11": "=TYPE(TRUE)", "B12": "=TYPE(1/0)",
+            "B13": "=N(TRUE)", "B14": '=N("x")', "B15": "=ERROR.TYPE(1/0)",
+            "B16": "=ERROR.TYPE(NA())", "B17": "=NOSUCHFN(1)", "B18": "=1/0+1",
+            "B19": "=#N/A", "B20": "=ISERROR(#VALUE!)",
+        }
+    },
+    "multisheet": {
+        "Prices": {"A1": 100, "A2": 200, "A3": 300},
+        "Tax": {"A1": 0.1},
+        "Sheet1": {
+            "A1": "=SUM(Prices!A1:A3)", "A2": "=A1*Tax!A1", "A3": "=A1+A2",
+            "A4": "='Prices'!A2*2", "A5": "=Missing!A1",
+        },
+    },
+    "cycles": {
+        "Sheet1": {
+            "A1": "=A2+1", "A2": "=A1+1", "B1": "=B1", "C1": 5, "C2": "=C1*2",
+        }
+    },
+    "nested": {
+        "Sheet1": {
+            "A1": 85, "A2": 42, "A3": 67,
+            "B1": '=IF(A1>=90,"A",IF(A1>=80,"B",IF(A1>=70,"C","F")))',
+            "B2": '=IF(A2>=90,"A",IF(A2>=80,"B",IF(A2>=70,"C","F")))',
+            "B3": '=SUM(IF(A1>50,A1,0),IF(A2>50,A2,0),IF(A3>50,A3,0))',
+            "B4": "=SUMPRODUCT((A1:A3>50)*A1:A3)",
+            "B5": '=TEXTJOIN(",",TRUE,IF(A1>50,"pass","fail"),IF(A2>50,"pass","fail"))',
+            "B6": "=ROUND(AVERAGE(A1:A3),1)",
+            "B7": '=IFERROR(VLOOKUP(99,A1:A3,1,FALSE),"not found")',
+            "B8": "=MAX(A1:A3)-MIN(A1:A3)",
+            "B9": '={1,2;3,4}',
+            "B10": "=SUM({1,2,3})",
+            "B11": "=INDEX({10,20,30},2)",
+        }
+    },
+}
+
+
+XLFN_FUNCTIONS = [
+    "IFS", "SWITCH", "XOR", "IFNA", "XLOOKUP", "STDEV.S", "STDEV.P",
+    "VAR.S", "VAR.P", "RANK.EQ", "PERCENTILE.INC", "MAXIFS", "MINIFS",
+    "DAYS", "TEXTJOIN", "CONCAT",
+]
+
+
+def xlfn(formula: str) -> str:
+    """Prefix post-2007 function names with _xlfn. as XLSX requires."""
+    import re
+
+    out = formula
+    for fn in sorted(XLFN_FUNCTIONS, key=len, reverse=True):
+        out = re.sub(rf"(?<![A-Za-z0-9_.]){re.escape(fn)}\(", f"_xlfn.{fn}(", out)
+    return out
+
+
+def write_raw(name: str, sheets: dict[str, dict[str, object]]) -> Path:
+    wb = Workbook()
+    first = True
+    for sheet_name, cells in sheets.items():
+        if first:
+            ws = wb.active
+            ws.title = sheet_name
+            first = False
+        else:
+            ws = wb.create_sheet(sheet_name)
+        for address, value in cells.items():
+            if isinstance(value, str) and value.startswith("="):
+                value = xlfn(value)
+            ws[address] = value
+    RAW_DIR.mkdir(parents=True, exist_ok=True)
+    path = RAW_DIR / f"{name}.xlsx"
+    wb.save(path)
+    return path
+
+
+def recalculate(raw_path: Path) -> Path:
+    CORPUS_DIR.mkdir(parents=True, exist_ok=True)
+    out = CORPUS_DIR / raw_path.name
+    if out.exists():
+        out.unlink()
+    result = subprocess.run(
+        [
+            "soffice", "--headless", "--norestore",
+            "--convert-to", "xlsx:Calc MS Excel 2007 XML",
+            "--outdir", str(CORPUS_DIR), str(raw_path),
+        ],
+        capture_output=True, text=True, timeout=120,
+    )
+    if result.returncode != 0 or not out.exists():
+        print(f"FAILED {raw_path.name}: {result.stdout} {result.stderr}", file=sys.stderr)
+        raise SystemExit(1)
+    return out
+
+
+def main() -> None:
+    for name, sheets in WORKBOOKS.items():
+        raw = write_raw(name, sheets)
+        fixture = recalculate(raw)
+        print(f"{name}: {fixture} ({fixture.stat().st_size} bytes)")
+
+
+if __name__ == "__main__":
+    main()

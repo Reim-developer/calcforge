@@ -1,17 +1,15 @@
 /**
+ * @license
+ * Copyright 2026 Scheherazade
+ * SPDX-License-Identifier: Apache-2.0
+ */
+/**
  * Core value model. Every cell evaluates to exactly one {@link CellValue};
  * errors are values, never thrown across the public API.
  */
 
 export type ErrorCode =
-  | "#DIV/0!"
-  | "#VALUE!"
-  | "#REF!"
-  | "#NAME?"
-  | "#NUM!"
-  | "#N/A"
-  | "#NULL!"
-  | "#CYCLE!";
+  "#DIV/0!" | "#VALUE!" | "#REF!" | "#NAME?" | "#NUM!" | "#N/A" | "#NULL!" | "#CYCLE!";
 
 export type CellValue =
   | { readonly kind: "empty" }
@@ -76,7 +74,13 @@ export function toCellValue(input: CellInput): CellValue {
       return str(input);
     case "boolean":
       return bool(input);
-    default:
+    case "object":
       return input;
+    case "bigint":
+    case "function":
+    case "symbol":
+    case "undefined":
+      // Unreachable for CellInput; present for switch exhaustiveness.
+      return EMPTY;
   }
 }

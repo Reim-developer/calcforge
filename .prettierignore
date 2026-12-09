@@ -1,0 +1,5 @@
+dist
+node_modules
+tests/corpus
+tests/corpus-raw
+package-lock.json

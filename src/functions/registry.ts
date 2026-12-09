@@ -1,4 +1,9 @@
 /**
+ * @license
+ * Copyright 2026 Scheherazade
+ * SPDX-License-Identifier: Apache-2.0
+ */
+/**
  * Typed function registry. Each function declares its argument kinds as a
  * const tuple; the implementation signature is derived from that tuple, so
  * a mismatched implementation is a compile error.
@@ -15,8 +20,8 @@
  * Variadic functions declare a trailing "..." kind via `variadic`.
  * Lazy functions receive unevaluated argument nodes plus an evaluator.
  */
-import { scalarize, toBoolean, toNumber, toText } from "../coercion.js";
-import type { Node } from "../ast.js";
+import { scalarize, toBoolean, toNumber, toText } from "../engine/coercion.js";
+import type { Node } from "../parser/ast.js";
 import {
   EMPTY,
   NAME_ERR,
@@ -24,7 +29,7 @@ import {
   type CellValue,
   type EvalValue,
   type RangeValue,
-} from "../types.js";
+} from "../engine/types.js";
 
 export type ArgKind = "number" | "string" | "boolean" | "value" | "range" | "any" | "numbers";
 
@@ -58,10 +63,14 @@ export interface EvalContext {
   /** Evaluate a node (used by lazy functions and reference functions). */
   readonly evaluate: (node: Node) => EvalValue;
   /** Resolve a reference/range node to its coordinates, if it is one. */
-  readonly resolveRef: (
-    node: Node,
-  ) =>
-    | { readonly sheet: string; readonly startRow: number; readonly startCol: number; readonly endRow: number; readonly endCol: number }
+  readonly resolveRef: (node: Node) =>
+    | {
+        readonly sheet: string;
+        readonly startRow: number;
+        readonly startCol: number;
+        readonly endRow: number;
+        readonly endCol: number;
+      }
     | undefined;
   /** Read a rectangular block of values from a sheet. */
   readonly readRange: (
@@ -93,9 +102,10 @@ type Impl<S extends readonly ArgKind[], V extends ArgKind | undefined> = V exten
   ? (ctx: EvalContext, ...args: [...ArgValues<S>, ...ArgValue<V>[]]) => CellValue
   : (ctx: EvalContext, ...args: ArgValues<S>) => CellValue;
 
-export function defineFunction<S extends readonly ArgKind[], V extends ArgKind | undefined = undefined>(
-  spec: SpecBase<S> & { readonly variadic?: V; readonly impl: Impl<S, V> },
-): FunctionDef {
+export function defineFunction<
+  S extends readonly ArgKind[],
+  V extends ArgKind | undefined = undefined,
+>(spec: SpecBase<S> & { readonly variadic?: V; readonly impl: Impl<S, V> }): FunctionDef {
   const kinds = spec.args;
   const minArgs = spec.minArgs ?? kinds.length;
   const maxArgs = spec.variadic ? Number.POSITIVE_INFINITY : kinds.length;
@@ -158,7 +168,15 @@ function missingValue(kind: ArgKind): unknown {
     case "boolean":
       return false;
     case "range":
-      return { kind: "range", rows: 1, cols: 1, values: [EMPTY], originRow: 1, originCol: 1, sheet: undefined } satisfies RangeValue;
+      return {
+        kind: "range",
+        rows: 1,
+        cols: 1,
+        values: [EMPTY],
+        originRow: 1,
+        originCol: 1,
+        sheet: undefined,
+      } satisfies RangeValue;
     case "numbers":
       return [];
     case "value":

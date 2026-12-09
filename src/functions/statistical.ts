@@ -1,4 +1,9 @@
-import { flattenValues } from "../coercion.js";
+/**
+ * @license
+ * Copyright 2026 Scheherazade
+ * SPDX-License-Identifier: Apache-2.0
+ */
+import { flattenValues } from "../engine/coercion.js";
 import {
   DIV0,
   EMPTY,
@@ -8,7 +13,7 @@ import {
   type CellValue,
   type EvalValue,
   type RangeValue,
-} from "../types.js";
+} from "../engine/types.js";
 import { compileCriteria } from "./criteria.js";
 import { defineFunction, defineLazyFunction, type FunctionDef } from "./registry.js";
 
@@ -62,10 +67,17 @@ function criteriaPairs(
     const range: RangeValue =
       rangeEval.kind === "range"
         ? rangeEval
-        : { kind: "range", rows: 1, cols: 1, values: [rangeEval], originRow: ctx.originRow, originCol: ctx.originCol, sheet: undefined };
+        : {
+            kind: "range",
+            rows: 1,
+            cols: 1,
+            values: [rangeEval],
+            originRow: ctx.originRow,
+            originCol: ctx.originCol,
+            sheet: undefined,
+          };
     const critEval = ctx.evaluate(critNode);
-    const crit: CellValue =
-      critEval.kind === "range" ? (critEval.values[0] ?? EMPTY) : critEval;
+    const crit: CellValue = critEval.kind === "range" ? (critEval.values[0] ?? EMPTY) : critEval;
     if (crit.kind === "error") return crit;
     pairs.push({ range, predicate: compileCriteria(crit) });
   }
@@ -135,7 +147,11 @@ export const statisticalFunctions: FunctionDef[] = [
       if (xs.length === 0) return DIV0;
       const sorted = [...xs].sort((a, b) => a - b);
       const mid = Math.floor(sorted.length / 2);
-      return num(sorted.length % 2 === 1 ? (sorted[mid] ?? 0) : ((sorted[mid - 1] ?? 0) + (sorted[mid] ?? 0)) / 2);
+      return num(
+        sorted.length % 2 === 1
+          ? (sorted[mid] ?? 0)
+          : ((sorted[mid - 1] ?? 0) + (sorted[mid] ?? 0)) / 2,
+      );
     },
   }),
   defineFunction({
@@ -169,7 +185,8 @@ export const statisticalFunctions: FunctionDef[] = [
           for (const v of a.values) if (v.kind === "number") count += 1;
         } else if (a.kind === "number") count += 1;
         else if (a.kind === "boolean") count += 1;
-        else if (a.kind === "string" && a.value.trim() !== "" && !Number.isNaN(Number(a.value))) count += 1;
+        else if (a.kind === "string" && a.value.trim() !== "" && !Number.isNaN(Number(a.value)))
+          count += 1;
       }
       return num(count);
     },
@@ -256,7 +273,15 @@ export const statisticalFunctions: FunctionDef[] = [
       const sumRange: RangeValue =
         sumEval.kind === "range"
           ? sumEval
-          : { kind: "range", rows: 1, cols: 1, values: [sumEval], originRow: ctx.originRow, originCol: ctx.originCol, sheet: undefined };
+          : {
+              kind: "range",
+              rows: 1,
+              cols: 1,
+              values: [sumEval],
+              originRow: ctx.originRow,
+              originCol: ctx.originCol,
+              sheet: undefined,
+            };
       const pairs = criteriaPairs(ctx, args, 1);
       if (!Array.isArray(pairs)) return pairs;
       const idx = matchingIndices(pairs);
@@ -308,7 +333,15 @@ export const statisticalFunctions: FunctionDef[] = [
       const avgRange: RangeValue =
         avgEval.kind === "range"
           ? avgEval
-          : { kind: "range", rows: 1, cols: 1, values: [avgEval], originRow: ctx.originRow, originCol: ctx.originCol, sheet: undefined };
+          : {
+              kind: "range",
+              rows: 1,
+              cols: 1,
+              values: [avgEval],
+              originRow: ctx.originRow,
+              originCol: ctx.originCol,
+              sheet: undefined,
+            };
       const pairs = criteriaPairs(ctx, args, 1);
       if (!Array.isArray(pairs)) return pairs;
       const idx = matchingIndices(pairs);
@@ -333,7 +366,15 @@ export const statisticalFunctions: FunctionDef[] = [
       const range: RangeValue =
         ev.kind === "range"
           ? ev
-          : { kind: "range", rows: 1, cols: 1, values: [ev], originRow: ctx.originRow, originCol: ctx.originCol, sheet: undefined };
+          : {
+              kind: "range",
+              rows: 1,
+              cols: 1,
+              values: [ev],
+              originRow: ctx.originRow,
+              originCol: ctx.originCol,
+              sheet: undefined,
+            };
       const pairs = criteriaPairs(ctx, args, 1);
       if (!Array.isArray(pairs)) return pairs;
       const idx = matchingIndices(pairs);
@@ -357,7 +398,15 @@ export const statisticalFunctions: FunctionDef[] = [
       const range: RangeValue =
         ev.kind === "range"
           ? ev
-          : { kind: "range", rows: 1, cols: 1, values: [ev], originRow: ctx.originRow, originCol: ctx.originCol, sheet: undefined };
+          : {
+              kind: "range",
+              rows: 1,
+              cols: 1,
+              values: [ev],
+              originRow: ctx.originRow,
+              originCol: ctx.originCol,
+              sheet: undefined,
+            };
       const pairs = criteriaPairs(ctx, args, 1);
       if (!Array.isArray(pairs)) return pairs;
       const idx = matchingIndices(pairs);

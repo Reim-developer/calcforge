@@ -1,1 +1,1 @@
-{"compilerOptions":{"outDir":"dist/esm"},"extends":"./tsconfig.json"}
+{ "compilerOptions": { "outDir": "dist/esm" }, "extends": "./tsconfig.build.json" }

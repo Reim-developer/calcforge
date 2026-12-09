@@ -1,11 +1,10 @@
-import { compareValues, scalarize, toBoolean } from "../coercion.js";
-import {
-  bool,
-  EMPTY,
-  NA_ERR,
-  VALUE_ERR,
-  type CellValue,
-} from "../types.js";
+/**
+ * @license
+ * Copyright 2026 Scheherazade
+ * SPDX-License-Identifier: Apache-2.0
+ */
+import { compareValues, scalarize, toBoolean } from "../engine/coercion.js";
+import { bool, EMPTY, NA_ERR, VALUE_ERR, type CellValue } from "../engine/types.js";
 import { defineFunction, defineLazyFunction, type FunctionDef } from "./registry.js";
 
 function evalScalar(
@@ -197,4 +196,3 @@ export const logicalFunctions: FunctionDef[] = [
   defineFunction({ name: "FALSE", args: [] as const, impl: () => bool(false) }),
   defineFunction({ name: "NA", args: [] as const, impl: () => NA_ERR }),
 ];
-

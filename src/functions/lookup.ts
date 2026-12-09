@@ -1,4 +1,9 @@
-import { compareValues, scalarize } from "../coercion.js";
+/**
+ * @license
+ * Copyright 2026 Scheherazade
+ * SPDX-License-Identifier: Apache-2.0
+ */
+import { compareValues, scalarize } from "../engine/coercion.js";
 import {
   EMPTY,
   NA_ERR,
@@ -8,7 +13,7 @@ import {
   VALUE_ERR,
   type CellValue,
   type RangeValue,
-} from "../types.js";
+} from "../engine/types.js";
 import { compileCriteria } from "./criteria.js";
 import { defineFunction, defineLazyFunction, type FunctionDef } from "./registry.js";
 
@@ -61,14 +66,28 @@ export const lookupFunctions: FunctionDef[] = [
     minArgs: 3,
     maxArgs: 4,
     impl: (ctx, argNodes) => {
-      const target = scalarize(ctx.evaluate(argNodes[0]!), ctx.originRow, ctx.originCol);
-      const rangeEval = ctx.evaluate(argNodes[1]!);
+      const target = scalarize(
+        ctx.evaluate(argNodes[0] ?? { type: "missing" }),
+        ctx.originRow,
+        ctx.originCol,
+      );
+      const rangeEval = ctx.evaluate(argNodes[1] ?? { type: "missing" });
       if (rangeEval.kind !== "range") return VALUE_ERR;
       const range = rangeEval;
-      const colVal = scalarize(ctx.evaluate(argNodes[2]!), ctx.originRow, ctx.originCol);
+      const colVal = scalarize(
+        ctx.evaluate(argNodes[2] ?? { type: "missing" }),
+        ctx.originRow,
+        ctx.originCol,
+      );
       const colIndex = colVal.kind === "number" ? colVal.value : Number.NaN;
       const approxNode = argNodes[3];
-      const approx = !approxNode || approxNode.type === "missing" ? true : (() => { const v = scalarize(ctx.evaluate(approxNode), ctx.originRow, ctx.originCol); return v.kind === "boolean" ? v.value : v.kind === "number" ? v.value !== 0 : true; })();
+      const approx =
+        !approxNode || approxNode.type === "missing"
+          ? true
+          : (() => {
+              const v = scalarize(ctx.evaluate(approxNode), ctx.originRow, ctx.originCol);
+              return v.kind === "boolean" ? v.value : v.kind === "number" ? v.value !== 0 : true;
+            })();
       const col = Math.trunc(colIndex);
       if (col < 1) return VALUE_ERR;
       if (col > range.cols) return REF_ERR;
@@ -85,14 +104,28 @@ export const lookupFunctions: FunctionDef[] = [
     minArgs: 3,
     maxArgs: 4,
     impl: (ctx, argNodes) => {
-      const target = scalarize(ctx.evaluate(argNodes[0]!), ctx.originRow, ctx.originCol);
-      const rangeEval = ctx.evaluate(argNodes[1]!);
+      const target = scalarize(
+        ctx.evaluate(argNodes[0] ?? { type: "missing" }),
+        ctx.originRow,
+        ctx.originCol,
+      );
+      const rangeEval = ctx.evaluate(argNodes[1] ?? { type: "missing" });
       if (rangeEval.kind !== "range") return VALUE_ERR;
       const range = rangeEval;
-      const rowVal = scalarize(ctx.evaluate(argNodes[2]!), ctx.originRow, ctx.originCol);
+      const rowVal = scalarize(
+        ctx.evaluate(argNodes[2] ?? { type: "missing" }),
+        ctx.originRow,
+        ctx.originCol,
+      );
       const rowIndex = rowVal.kind === "number" ? rowVal.value : Number.NaN;
       const approxNode = argNodes[3];
-      const approx = !approxNode || approxNode.type === "missing" ? true : (() => { const v = scalarize(ctx.evaluate(approxNode), ctx.originRow, ctx.originCol); return v.kind === "boolean" ? v.value : v.kind === "number" ? v.value !== 0 : true; })();
+      const approx =
+        !approxNode || approxNode.type === "missing"
+          ? true
+          : (() => {
+              const v = scalarize(ctx.evaluate(approxNode), ctx.originRow, ctx.originCol);
+              return v.kind === "boolean" ? v.value : v.kind === "number" ? v.value !== 0 : true;
+            })();
       const row = Math.trunc(rowIndex);
       if (row < 1) return VALUE_ERR;
       if (row > range.rows) return REF_ERR;
@@ -139,14 +172,23 @@ export const lookupFunctions: FunctionDef[] = [
       const range: RangeValue =
         rangeEval.kind === "range"
           ? rangeEval
-          : { kind: "range", rows: 1, cols: 1, values: [rangeEval], originRow: ctx.originRow, originCol: ctx.originCol, sheet: undefined };
+          : {
+              kind: "range",
+              rows: 1,
+              cols: 1,
+              values: [rangeEval],
+              originRow: ctx.originRow,
+              originCol: ctx.originCol,
+              sheet: undefined,
+            };
       let type = 1;
       if (typeNode && typeNode.type !== "missing") {
         const tv = scalarize(ctx.evaluate(typeNode), ctx.originRow, ctx.originCol);
         if (tv.kind === "error") return tv;
         type = tv.kind === "number" ? Math.trunc(tv.value) : 1;
       }
-      const values = range.cols === 1 ? columnOf(range, 0) : range.rows === 1 ? rowOf(range, 0) : undefined;
+      const values =
+        range.cols === 1 ? columnOf(range, 0) : range.rows === 1 ? rowOf(range, 0) : undefined;
       if (!values) return NA_ERR;
       if (type === 0) {
         const idx = exactMatch(values, target);
@@ -172,7 +214,8 @@ export const lookupFunctions: FunctionDef[] = [
     minArgs: 3,
     maxArgs: 6,
     impl: (ctx, args) => {
-      const [targetNode, lookupNode, returnNode, ifNotFoundNode, matchModeNode, searchModeNode] = args;
+      const [targetNode, lookupNode, returnNode, ifNotFoundNode, matchModeNode, searchModeNode] =
+        args;
       if (!targetNode || !lookupNode || !returnNode) return VALUE_ERR;
       const target = scalarize(ctx.evaluate(targetNode), ctx.originRow, ctx.originCol);
       if (target.kind === "error") return target;
@@ -302,7 +345,13 @@ export const lookupFunctions: FunctionDef[] = [
       const startRow = base.startRow + dr;
       const startCol = base.startCol + dc;
       if (startRow < 1 || startCol < 1 || height < 1 || width < 1) return REF_ERR;
-      const block = ctx.readRange(base.sheet, startRow, startCol, startRow + height - 1, startCol + width - 1);
+      const block = ctx.readRange(
+        base.sheet,
+        startRow,
+        startCol,
+        startRow + height - 1,
+        startCol + width - 1,
+      );
       return scalarize(block, ctx.originRow, ctx.originCol);
     },
   }),

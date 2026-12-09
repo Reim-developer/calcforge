@@ -1,3 +1,8 @@
+/**
+ * @license
+ * Copyright 2026 Scheherazade
+ * SPDX-License-Identifier: Apache-2.0
+ */
 import {
   dateToSerial,
   daysInMonth,
@@ -8,8 +13,8 @@ import {
   serialToYmd,
   serialWeekday,
   ymdToSerial,
-} from "../dates.js";
-import { num, NUM_ERR, VALUE_ERR } from "../types.js";
+} from "../engine/dates.js";
+import { num, NUM_ERR, VALUE_ERR } from "../engine/types.js";
 import { defineFunction, type FunctionDef } from "./registry.js";
 
 function addMonths(serial: number, months: number): number {
@@ -163,7 +168,8 @@ export const datetimeFunctions: FunctionDef[] = [
         case "MD": {
           // Days ignoring months/years; Excel has known quirks here.
           let anchor = addMonths(startSerial, (e.year - s.year) * 12 + (e.month - s.month));
-          if (anchor > endSerial) anchor = addMonths(startSerial, (e.year - s.year) * 12 + (e.month - s.month) - 1);
+          if (anchor > endSerial)
+            anchor = addMonths(startSerial, (e.year - s.year) * 12 + (e.month - s.month) - 1);
           return num(endSerial - Math.floor(anchor));
         }
         case "YM": {
@@ -173,10 +179,18 @@ export const datetimeFunctions: FunctionDef[] = [
         }
         case "YD": {
           let anchorYear = e.year;
-          let anchor = ymdToSerial(anchorYear, s.month, Math.min(s.day, daysInMonth(anchorYear, s.month)));
+          let anchor = ymdToSerial(
+            anchorYear,
+            s.month,
+            Math.min(s.day, daysInMonth(anchorYear, s.month)),
+          );
           if (anchor > endSerial) {
             anchorYear -= 1;
-            anchor = ymdToSerial(anchorYear, s.month, Math.min(s.day, daysInMonth(anchorYear, s.month)));
+            anchor = ymdToSerial(
+              anchorYear,
+              s.month,
+              Math.min(s.day, daysInMonth(anchorYear, s.month)),
+            );
           }
           return num(endSerial - anchor);
         }
@@ -283,7 +297,7 @@ export const datetimeFunctions: FunctionDef[] = [
       const jan1Wd = serialWeekday(jan1);
       // Type 1: week containing Jan 1, weeks start Sunday.
       // Type 2: weeks start Monday.
-      const startOffset = t === 2 ? ((jan1Wd + 6) % 7) : jan1Wd;
+      const startOffset = t === 2 ? (jan1Wd + 6) % 7 : jan1Wd;
       const dayOfYear = Math.floor(s) - jan1;
       return num(Math.floor((dayOfYear + startOffset) / 7) + 1);
     },
