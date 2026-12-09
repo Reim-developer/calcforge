@@ -150,6 +150,12 @@ const KNOWN_DIVERGENCES: Record<string, Divergence> = {
     classification: "oracle: LibreOffice cannot parse Jan:Mar!1:1; Excel sums the span",
     expected: "660",
   },
+  // LibreOffice does not evaluate the this-row @ form (stores
+  // #NAME?); Excel resolves it against the formula row.
+  "tables:Sheet1!D3": {
+    classification: "oracle: LibreOffice cannot evaluate Sales[@Qty]; Excel gives the row value",
+    expected: "80",
+  },
 };
 
 function valuesMatch(actual: CellValue, expected: CellValue): boolean {

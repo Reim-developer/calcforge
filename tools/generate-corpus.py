@@ -162,6 +162,68 @@ WORKBOOKS: dict[str, dict[str, dict[str, object]]] = {
             "A4": "='Prices'!A2*2", "A5": "=Missing!A1",
         },
     },
+    "tables": {
+        "Sheet1": {
+            "cells": {
+                "A1": "Item", "B1": "Qty", "C1": "Price",
+                "A2": "apple", "B2": 3, "C2": 10,
+                "A3": "pear", "B3": 4, "C3": 20,
+                "A4": "fig", "B4": 5, "C4": 30,
+            },
+            "formulas": {
+                "B5": "=SUBTOTAL(109,Sales[Qty])",
+                "C5": "=SUBTOTAL(101,Sales[Price])",
+                "E1": "=SUM(Sales[Qty])",
+                "E2": "=SUM(Sales[[#Data],[Qty]:[Price]])",
+                "E3": "=AVERAGE(Sales[Price])",
+                "E4": "=SUM(Sales[[#All],[Qty]])",
+                "E5": "=COUNTA(Sales[Item])",
+                "E6": "=MAX(Sales[Price])",
+                "E7": "=SUM(Sales[#Totals])",
+                "D3": "=Sales[@Qty]*Sales[@Price]",
+                "E8": "=COUNT(Sales[Qty])",
+            },
+            "table": {
+                "name": "Sales",
+                "ref": "A1:C5",
+                "totalsRow": True,
+                "columns": [
+                    {"name": "Item"},
+                    {"name": "Qty", "totals": "sum"},
+                    {"name": "Price", "totals": "average"},
+                ],
+            },
+        },
+    },
+    "tables": {
+        "Sheet1": {
+            "A1": "Item", "B1": "Qty", "C1": "Price",
+            "A2": "apple", "B2": 3, "C2": 10,
+            "A3": "pear", "B3": 4, "C3": 20,
+            "A4": "fig", "B4": 5, "C4": 30,
+            "B5": "=SUBTOTAL(109,Sales[Qty])",
+            "C5": "=SUBTOTAL(101,Sales[Price])",
+            "E1": "=SUM(Sales[Qty])",
+            "E2": "=SUM(Sales[[#Data],[Qty]:[Price]])",
+            "E3": "=AVERAGE(Sales[Price])",
+            "E4": "=SUM(Sales[[#All],[Qty]])",
+            "E5": "=COUNTA(Sales[Item])",
+            "E6": "=MAX(Sales[Price])",
+            "E7": "=SUM(Sales[#Totals])",
+            "D3": "=Sales[@Qty]*Sales[@Price]",
+            "E8": "=COUNT(Sales[Qty])",
+            "__table__": {
+                "name": "Sales",
+                "ref": "A1:C5",
+                "totalsRow": True,
+                "columns": [
+                    {"name": "Item"},
+                    {"name": "Qty", "totals": "sum"},
+                    {"name": "Price", "totals": "average"},
+                ],
+            },
+        },
+    },
     "refs3d": {
         "Jan": {"A1": 10, "A2": 1, "B1": 100},
         "Feb": {"A1": 20, "A2": 2, "B1": 200},
@@ -256,6 +318,19 @@ def write_raw(name: str, sheets: dict[str, dict[str, object]]) -> Path:
         else:
             ws = wb.create_sheet(sheet_name)
         for address, value in cells.items():
+            if address == "__table__":
+                from openpyxl.worksheet.table import Table, TableColumn, TableStyleInfo
+
+                t = value
+                table = Table(displayName=t["name"], ref=t["ref"])
+                table.totalsRowCount = 1 if t.get("totalsRow") else 0
+                table.tableColumns = [
+                    TableColumn(id=i + 1, name=c["name"], totalsRowFunction=c.get("totals"))
+                    for i, c in enumerate(t["columns"])
+                ]
+                table.tableStyleInfo = TableStyleInfo(name="TableStyleMedium9", showRowStripes=True)
+                ws.add_table(table)
+                continue
             if isinstance(value, tuple) and value[0] == "array":
                 _, ref, formula = value
                 ws[address] = ArrayFormula(ref, xlfn(formula))
