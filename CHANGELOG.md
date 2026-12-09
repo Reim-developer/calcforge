@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- XLSX writer: `workbookToXlsx` serializes workbooks with formulas
+  and cached values, array formulas for spill anchors, shared
+  strings, number formats, defined names, and table parts. Output
+  bytes are reproducible. The reader now imports number formats
+  and defined names.
+- Excel Tables: `addTable`/`appendTableRow` API, totals-row
+  functions, table expansion on writes below the table, and
+  structured references (`Sales[Qty]`, `[#All]`, `[#Totals]`,
+  this-row `@` forms, column ranges, escaped column names). XLSX
+  table parts read and write.
+- 3D sheet-span references (`Jan:Mar!A1`), including whole-column
+  and whole-row forms.
+- SUBTOTAL (codes 1-11 and 101-111) with nested-SUBTOTAL
+  exclusion. The function library now totals 152 functions.
+- Per-cell number formats (`setNumberFormat`/`getNumberFormat`).
+- Husky pre-commit hook running lint-staged over staged files.
+
+### Fixed
+
+- TEXT renders month and weekday names (`mmmm`, `dddd`), fraction
+  formats (`?/?`), time-only formats, AM/PM, and elapsed-time
+  codes; `?` digit placeholders and quoted literals are honored.
+
 ## 0.2.0 - 2026-12-09
 
 ### Added

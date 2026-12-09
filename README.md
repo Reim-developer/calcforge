@@ -1,8 +1,9 @@
 # calcforge
 
 TypeScript spreadsheet formula engine: typed workbook API, dependency-graph
-recalculation, Excel-compatible function library. Single runtime
-dependency: fflate (ZIP/inflate for the XLSX reader).
+recalculation, Excel-compatible function library, Excel Tables with
+structured references, and XLSX reading and writing. Single runtime
+dependency: fflate (ZIP/inflate for XLSX).
 
 ## Motivation
 
@@ -40,23 +41,34 @@ sheet.getNumber("A3"); // 30
 ```
 
 Formulas use Excel syntax: A1 and R1C1 references, ranges, sheet-qualified
-references, array constants, dynamic arrays with spilling and the
-spill-range operator (`A1#`), and the function library listed in
-[docs/api.md](docs/api.md). Errors are values (`#DIV/0!`, `#VALUE!`,
-`#REF!`, `#NAME?`, `#NUM!`, `#N/A`, `#NULL!`, `#CYCLE!`, `#SPILL!`,
-`#CALC!`), never thrown exceptions.
+references, 3D sheet-span references (`Jan:Mar!A1`), structured
+references (`Sales[Qty]`), array constants, dynamic arrays with spilling
+and the spill-range operator (`A1#`), and the 152-function library
+catalogued in [docs/functions.md](docs/functions.md). Errors are values
+(`#DIV/0!`, `#VALUE!`, `#REF!`, `#NAME?`, `#NUM!`, `#N/A`, `#NULL!`,
+`#CYCLE!`, `#SPILL!`, `#CALC!`), never thrown exceptions. Workbooks
+round-trip through XLSX: `workbookFromXlsx` reads and `workbookToXlsx`
+writes, including formulas, number formats, and tables.
 
-## API reference
+## Documentation
 
-The full API reference, including the function coverage matrix, is
-[docs/api.md](docs/api.md). Runnable examples are in
-[examples/](examples/); each example asserts its expected output and runs
-in the test suite.
+| Document                                             | Subject                                  |
+| ---------------------------------------------------- | ---------------------------------------- |
+| [docs/api.md](docs/api.md)                           | Public API reference                     |
+| [docs/formula-language.md](docs/formula-language.md) | Grammar, references, operators, coercion |
+| [docs/dynamic-arrays.md](docs/dynamic-arrays.md)     | Spilling, obstruction, broadcasting      |
+| [docs/functions.md](docs/functions.md)               | Function catalog by category             |
+| [docs/tables.md](docs/tables.md)                     | Excel Tables and structured references   |
+| [docs/xlsx.md](docs/xlsx.md)                         | XLSX reader and writer                   |
+| [docs/performance.md](docs/performance.md)           | Benchmark workloads and guarantees       |
+
+Runnable examples are in [examples/](examples/); each example asserts its
+expected output and runs in the test suite.
 
 ## Performance
 
-Measured performance claims and reproduction instructions are in
-[docs/performance.md](docs/performance.md).
+Benchmark workloads, reproduction commands, and algorithmic guarantees
+are specified in [docs/performance.md](docs/performance.md).
 
 ## License
 
