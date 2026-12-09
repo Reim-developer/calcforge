@@ -26,6 +26,70 @@ function firstErrorInRange(range: RangeValue): CellValue | undefined {
   return undefined;
 }
 
+/** LEFT/RIGHT count: omitted argument arrives as 0 and means 1. */
+function charCount(s: string, n: number): number | CellValue {
+  const count = n === 0 && s !== "" ? 1 : intArg(n);
+  return count < 0 ? VALUE_ERR : count;
+}
+
+/** MID/REPLACE start+count validation (1-based start, count >= 0). */
+function startAndCount(start: number, count: number): { st: number; ct: number } | CellValue {
+  const st = intArg(start);
+  const ct = intArg(count);
+  if (st < 1 || ct < 0) return VALUE_ERR;
+  return { st, ct };
+}
+
+/** FIND/SEARCH start validation (omitted arrives as 0 and means 1). */
+function searchStart(within: string, start: number): number | CellValue {
+  const st = start === 0 ? 1 : intArg(start);
+  if (st < 1 || st > within.length + 1) return VALUE_ERR;
+  return st;
+}
+
+/** CHAR/UNICHAR code-point validation against the function's ceiling. */
+function charFromCode(n: number, max: number, from: (code: number) => string): CellValue {
+  const code = intArg(n);
+  if (code < 1 || code > max) return VALUE_ERR;
+  return str(from(code));
+}
+
+/** Insert thousands separators into the integer part of a decimal string. */
+function groupThousands(decimal: string): string {
+  const [intPart, fracPart] = decimal.split(".");
+  const grouped = (intPart ?? "0").replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return fracPart !== undefined ? `${grouped}.${fracPart}` : grouped;
+}
+
+/** Pure unary text functions as data: name to implementation. */
+const UNARY_TEXT = {
+  LEN: (s: string) => num(s.length),
+  UPPER: (s: string) => str(s.toUpperCase()),
+  LOWER: (s: string) => str(s.toLowerCase()),
+  PROPER: (s: string) =>
+    str(
+      s
+        .toLowerCase()
+        .replace(
+          /(^|[^A-Za-zÀ-ÿ])([a-zà-ÿ])/g,
+          (_m, p1: string, p2: string) => p1 + p2.toUpperCase(),
+        ),
+    ),
+  TRIM: (s: string) => str(s.replace(/ +/g, " ").replace(/^ | $/g, "")),
+  // CLEAN removes control characters by definition, so the regex
+  // must name the control range.
+  // eslint-disable-next-line no-control-regex
+  CLEAN: (s: string) => str(s.replace(/[\u0000-\u001f]/g, "")),
+  CODE: (s: string) => (s === "" ? VALUE_ERR : num(s.charCodeAt(0))),
+  UNICODE: (s: string) => (s === "" ? VALUE_ERR : num(s.codePointAt(0) ?? 0)),
+} as const;
+
+function unaryText(): FunctionDef[] {
+  return Object.entries(UNARY_TEXT).map(([name, fn]) =>
+    defineFunction({ name, args: ["string"] as const, impl: (_c, s) => fn(s) }),
+  );
+}
+
 /** Minimal Excel number-format support for TEXT(). */
 export function formatWithMask(value: number, mask: string): string {
   const lower = mask.toLowerCase();
@@ -138,8 +202,8 @@ export const textFunctions: FunctionDef[] = [
     args: ["string", "number"] as const,
     minArgs: 1,
     impl: (_c, s, n) => {
-      const count = n === 0 && s !== "" ? 1 : intArg(n);
-      if (count < 0) return VALUE_ERR;
+      const count = charCount(s, n);
+      if (typeof count !== "number") return count;
       return str(s.slice(0, count));
     },
   }),
@@ -148,8 +212,8 @@ export const textFunctions: FunctionDef[] = [
     args: ["string", "number"] as const,
     minArgs: 1,
     impl: (_c, s, n) => {
-      const count = n === 0 && s !== "" ? 1 : intArg(n);
-      if (count < 0) return VALUE_ERR;
+      const count = charCount(s, n);
+      if (typeof count !== "number") return count;
       return str(count === 0 ? "" : s.slice(-count));
     },
   }),
@@ -157,41 +221,12 @@ export const textFunctions: FunctionDef[] = [
     name: "MID",
     args: ["string", "number", "number"] as const,
     impl: (_c, s, start, count) => {
-      const st = intArg(start);
-      const ct = intArg(count);
-      if (st < 1 || ct < 0) return VALUE_ERR;
-      return str(s.slice(st - 1, st - 1 + ct));
+      const sc = startAndCount(start, count);
+      if (!("st" in sc)) return sc;
+      return str(s.slice(sc.st - 1, sc.st - 1 + sc.ct));
     },
   }),
-  defineFunction({ name: "LEN", args: ["string"] as const, impl: (_c, s) => num(s.length) }),
-  defineFunction({
-    name: "UPPER",
-    args: ["string"] as const,
-    impl: (_c, s) => str(s.toUpperCase()),
-  }),
-  defineFunction({
-    name: "LOWER",
-    args: ["string"] as const,
-    impl: (_c, s) => str(s.toLowerCase()),
-  }),
-  defineFunction({
-    name: "PROPER",
-    args: ["string"] as const,
-    impl: (_c, s) =>
-      str(
-        s
-          .toLowerCase()
-          .replace(
-            /(^|[^A-Za-zÀ-ÿ])([a-zà-ÿ])/g,
-            (_m, p1: string, p2: string) => p1 + p2.toUpperCase(),
-          ),
-      ),
-  }),
-  defineFunction({
-    name: "TRIM",
-    args: ["string"] as const,
-    impl: (_c, s) => str(s.replace(/ +/g, " ").replace(/^ | $/g, "")),
-  }),
+  ...unaryText(),
   defineFunction({
     name: "SUBSTITUTE",
     args: ["string", "string", "string", "number"] as const,
@@ -215,10 +250,9 @@ export const textFunctions: FunctionDef[] = [
     name: "REPLACE",
     args: ["string", "number", "number", "string"] as const,
     impl: (_c, s, start, count, newText) => {
-      const st = intArg(start);
-      const ct = intArg(count);
-      if (st < 1 || ct < 0) return VALUE_ERR;
-      return str(s.slice(0, st - 1) + newText + s.slice(st - 1 + ct));
+      const sc = startAndCount(start, count);
+      if (!("st" in sc)) return sc;
+      return str(s.slice(0, sc.st - 1) + newText + s.slice(sc.st - 1 + sc.ct));
     },
   }),
   defineFunction({
@@ -226,8 +260,8 @@ export const textFunctions: FunctionDef[] = [
     args: ["string", "string", "number"] as const,
     minArgs: 2,
     impl: (_c, find, within, start) => {
-      const st = start === 0 ? 1 : intArg(start);
-      if (st < 1 || st > within.length + 1) return VALUE_ERR;
+      const st = searchStart(within, start);
+      if (typeof st !== "number") return st;
       const idx = within.indexOf(find, st - 1);
       return idx < 0 ? VALUE_ERR : num(idx + 1);
     },
@@ -237,8 +271,8 @@ export const textFunctions: FunctionDef[] = [
     args: ["string", "string", "number"] as const,
     minArgs: 2,
     impl: (_c, find, within, start) => {
-      const st = start === 0 ? 1 : intArg(start);
-      if (st < 1 || st > within.length + 1) return VALUE_ERR;
+      const st = searchStart(within, start);
+      if (typeof st !== "number") return st;
       let pattern = "";
       for (let i = 0; i < find.length; i += 1) {
         const ch = find[i] ?? "";
@@ -272,38 +306,12 @@ export const textFunctions: FunctionDef[] = [
   defineFunction({
     name: "CHAR",
     args: ["number"] as const,
-    impl: (_c, n) => {
-      const code = intArg(n);
-      if (code < 1 || code > 255) return VALUE_ERR;
-      return str(String.fromCharCode(code));
-    },
-  }),
-  defineFunction({
-    name: "CODE",
-    args: ["string"] as const,
-    impl: (_c, s) => (s === "" ? VALUE_ERR : num(s.charCodeAt(0))),
+    impl: (_c, n) => charFromCode(n, 255, String.fromCharCode),
   }),
   defineFunction({
     name: "UNICHAR",
     args: ["number"] as const,
-    impl: (_c, n) => {
-      const code = intArg(n);
-      if (code < 1 || code > 0x10ffff) return VALUE_ERR;
-      return str(String.fromCodePoint(code));
-    },
-  }),
-  defineFunction({
-    name: "UNICODE",
-    args: ["string"] as const,
-    impl: (_c, s) => (s === "" ? VALUE_ERR : num(s.codePointAt(0) ?? 0)),
-  }),
-  defineFunction({
-    name: "CLEAN",
-    args: ["string"] as const,
-    // CLEAN removes control characters by definition, so the regex
-    // must name the control range.
-    // eslint-disable-next-line no-control-regex
-    impl: (_c, s) => str(s.replace(/[\u0000-\u001f]/g, "")),
+    impl: (_c, n) => charFromCode(n, 0x10ffff, String.fromCodePoint),
   }),
   defineFunction({
     name: "TEXT",
@@ -345,11 +353,7 @@ export const textFunctions: FunctionDef[] = [
         const factor = Math.pow(10, -d);
         s = String(Math.round(n / factor) * factor);
       }
-      if (!noCommas) {
-        const [intPart, fracPart] = s.split(".");
-        const grouped = (intPart ?? "0").replace(/\B(?=(\d{3})+(?!\d))/g, ",");
-        s = fracPart !== undefined ? `${grouped}.${fracPart}` : grouped;
-      }
+      if (!noCommas) s = groupThousands(s);
       return str(s);
     },
   }),
@@ -359,10 +363,7 @@ export const textFunctions: FunctionDef[] = [
     minArgs: 1,
     impl: (_c, n, decimals) => {
       const d = decimals === 0 ? 2 : intArg(decimals);
-      const abs = Math.abs(n).toFixed(Math.max(0, d));
-      const [intPart, fracPart] = abs.split(".");
-      const grouped = (intPart ?? "0").replace(/\B(?=(\d{3})+(?!\d))/g, ",");
-      const body = fracPart !== undefined ? `${grouped}.${fracPart}` : grouped;
+      const body = groupThousands(Math.abs(n).toFixed(Math.max(0, d)));
       return str(n < 0 ? `($${body})` : `$${body}`);
     },
   }),

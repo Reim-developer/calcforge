@@ -3,39 +3,19 @@
  * Copyright 2026 Scheherazade
  * SPDX-License-Identifier: Apache-2.0
  */
-import { flattenValues } from "@/engine/coercion";
+import { collectNumbers, flattenValues } from "@/engine/coercion";
 import {
+  asRange,
   DIV0,
   EMPTY,
   NA_ERR,
   num,
   VALUE_ERR,
   type CellValue,
-  type EvalValue,
   type RangeValue,
 } from "@/engine/types";
 import { compileCriteria } from "./criteria";
 import { defineFunction, defineLazyFunction, type FunctionDef } from "./registry";
-
-function numbersFrom(args: readonly EvalValue[]): number[] | CellValue {
-  const out: number[] = [];
-  for (const a of args) {
-    if (a.kind === "range") {
-      for (const v of a.values) {
-        if (v.kind === "error") return v;
-        if (v.kind === "number") out.push(v.value);
-      }
-    } else if (a.kind === "error") return a;
-    else if (a.kind === "number") out.push(a.value);
-    else if (a.kind === "boolean") out.push(a.value ? 1 : 0);
-    else if (a.kind === "string") {
-      const n = Number(a.value);
-      if (a.value.trim() === "" || Number.isNaN(n)) return VALUE_ERR;
-      out.push(n);
-    }
-  }
-  return out;
-}
 
 function mean(xs: readonly number[]): number {
   return xs.reduce((a, b) => a + b, 0) / xs.length;
@@ -64,18 +44,7 @@ function criteriaPairs(
     if (!rangeNode || !critNode) return VALUE_ERR;
     const rangeEval = ctx.evaluate(rangeNode);
     if (rangeEval.kind === "error") return rangeEval;
-    const range: RangeValue =
-      rangeEval.kind === "range"
-        ? rangeEval
-        : {
-            kind: "range",
-            rows: 1,
-            cols: 1,
-            values: [rangeEval],
-            originRow: ctx.originRow,
-            originCol: ctx.originCol,
-            sheet: undefined,
-          };
+    const range: RangeValue = asRange(rangeEval, ctx.originRow, ctx.originCol);
     const critEval = ctx.evaluate(critNode);
     const crit: CellValue = critEval.kind === "range" ? (critEval.values[0] ?? EMPTY) : critEval;
     if (crit.kind === "error") return crit;
@@ -112,7 +81,7 @@ export const statisticalFunctions: FunctionDef[] = [
     args: [] as const,
     variadic: "any",
     impl: (_c, ...args) => {
-      const xs = numbersFrom(args);
+      const xs = collectNumbers(args);
       if (!Array.isArray(xs)) return xs;
       return xs.length === 0 ? DIV0 : num(mean(xs));
     },
@@ -122,7 +91,7 @@ export const statisticalFunctions: FunctionDef[] = [
     args: [] as const,
     variadic: "any",
     impl: (_c, ...args) => {
-      const xs = numbersFrom(args);
+      const xs = collectNumbers(args);
       if (!Array.isArray(xs)) return xs;
       return num(xs.length === 0 ? 0 : Math.min(...xs));
     },
@@ -132,7 +101,7 @@ export const statisticalFunctions: FunctionDef[] = [
     args: [] as const,
     variadic: "any",
     impl: (_c, ...args) => {
-      const xs = numbersFrom(args);
+      const xs = collectNumbers(args);
       if (!Array.isArray(xs)) return xs;
       return num(xs.length === 0 ? 0 : Math.max(...xs));
     },
@@ -142,7 +111,7 @@ export const statisticalFunctions: FunctionDef[] = [
     args: [] as const,
     variadic: "any",
     impl: (_c, ...args) => {
-      const xs = numbersFrom(args);
+      const xs = collectNumbers(args);
       if (!Array.isArray(xs)) return xs;
       if (xs.length === 0) return DIV0;
       const sorted = [...xs].sort((a, b) => a - b);
@@ -159,7 +128,7 @@ export const statisticalFunctions: FunctionDef[] = [
     args: [] as const,
     variadic: "any",
     impl: (_c, ...args) => {
-      const xs = numbersFrom(args);
+      const xs = collectNumbers(args);
       if (!Array.isArray(xs)) return xs;
       const counts = new Map<number, number>();
       for (const x of xs) counts.set(x, (counts.get(x) ?? 0) + 1);
@@ -270,18 +239,7 @@ export const statisticalFunctions: FunctionDef[] = [
       if (!sumNode) return VALUE_ERR;
       const sumEval = ctx.evaluate(sumNode);
       if (sumEval.kind === "error") return sumEval;
-      const sumRange: RangeValue =
-        sumEval.kind === "range"
-          ? sumEval
-          : {
-              kind: "range",
-              rows: 1,
-              cols: 1,
-              values: [sumEval],
-              originRow: ctx.originRow,
-              originCol: ctx.originCol,
-              sheet: undefined,
-            };
+      const sumRange: RangeValue = asRange(sumEval, ctx.originRow, ctx.originCol);
       const pairs = criteriaPairs(ctx, args, 1);
       if (!Array.isArray(pairs)) return pairs;
       const idx = matchingIndices(pairs);
@@ -330,18 +288,7 @@ export const statisticalFunctions: FunctionDef[] = [
       if (!avgNode) return VALUE_ERR;
       const avgEval = ctx.evaluate(avgNode);
       if (avgEval.kind === "error") return avgEval;
-      const avgRange: RangeValue =
-        avgEval.kind === "range"
-          ? avgEval
-          : {
-              kind: "range",
-              rows: 1,
-              cols: 1,
-              values: [avgEval],
-              originRow: ctx.originRow,
-              originCol: ctx.originCol,
-              sheet: undefined,
-            };
+      const avgRange: RangeValue = asRange(avgEval, ctx.originRow, ctx.originCol);
       const pairs = criteriaPairs(ctx, args, 1);
       if (!Array.isArray(pairs)) return pairs;
       const idx = matchingIndices(pairs);
@@ -363,18 +310,7 @@ export const statisticalFunctions: FunctionDef[] = [
       if (!maxNode) return VALUE_ERR;
       const ev = ctx.evaluate(maxNode);
       if (ev.kind === "error") return ev;
-      const range: RangeValue =
-        ev.kind === "range"
-          ? ev
-          : {
-              kind: "range",
-              rows: 1,
-              cols: 1,
-              values: [ev],
-              originRow: ctx.originRow,
-              originCol: ctx.originCol,
-              sheet: undefined,
-            };
+      const range: RangeValue = asRange(ev, ctx.originRow, ctx.originCol);
       const pairs = criteriaPairs(ctx, args, 1);
       if (!Array.isArray(pairs)) return pairs;
       const idx = matchingIndices(pairs);
@@ -395,18 +331,7 @@ export const statisticalFunctions: FunctionDef[] = [
       if (!minNode) return VALUE_ERR;
       const ev = ctx.evaluate(minNode);
       if (ev.kind === "error") return ev;
-      const range: RangeValue =
-        ev.kind === "range"
-          ? ev
-          : {
-              kind: "range",
-              rows: 1,
-              cols: 1,
-              values: [ev],
-              originRow: ctx.originRow,
-              originCol: ctx.originCol,
-              sheet: undefined,
-            };
+      const range: RangeValue = asRange(ev, ctx.originRow, ctx.originCol);
       const pairs = criteriaPairs(ctx, args, 1);
       if (!Array.isArray(pairs)) return pairs;
       const idx = matchingIndices(pairs);
@@ -424,7 +349,7 @@ export const statisticalFunctions: FunctionDef[] = [
     args: [] as const,
     variadic: "any",
     impl: (_c, ...args) => {
-      const xs = numbersFrom(args);
+      const xs = collectNumbers(args);
       if (!Array.isArray(xs)) return xs;
       return xs.length < 2 ? DIV0 : num(Math.sqrt(variance(xs, true)));
     },
@@ -434,7 +359,7 @@ export const statisticalFunctions: FunctionDef[] = [
     args: [] as const,
     variadic: "any",
     impl: (_c, ...args) => {
-      const xs = numbersFrom(args);
+      const xs = collectNumbers(args);
       if (!Array.isArray(xs)) return xs;
       return xs.length === 0 ? DIV0 : num(Math.sqrt(variance(xs, false)));
     },
@@ -444,7 +369,7 @@ export const statisticalFunctions: FunctionDef[] = [
     args: [] as const,
     variadic: "any",
     impl: (_c, ...args) => {
-      const xs = numbersFrom(args);
+      const xs = collectNumbers(args);
       if (!Array.isArray(xs)) return xs;
       return xs.length < 2 ? DIV0 : num(variance(xs, true));
     },
@@ -454,7 +379,7 @@ export const statisticalFunctions: FunctionDef[] = [
     args: [] as const,
     variadic: "any",
     impl: (_c, ...args) => {
-      const xs = numbersFrom(args);
+      const xs = collectNumbers(args);
       if (!Array.isArray(xs)) return xs;
       return xs.length === 0 ? DIV0 : num(variance(xs, false));
     },

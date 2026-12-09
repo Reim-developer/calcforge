@@ -25,6 +25,59 @@ function truncToward(value: number, digits: number): number {
   return Math.trunc(value * factor) / factor;
 }
 
+/** Pure unary numeric functions as data: name to implementation. */
+const UNARY_MATH = {
+  ABS: (n: number) => num(Math.abs(n)),
+  SIGN: (n: number) => num(Math.sign(n)),
+  INT: (n: number) => num(Math.floor(n)),
+  SQRT: (n: number) => (n < 0 ? NUM_ERR : num(Math.sqrt(n))),
+  EXP: (n: number) => finite(Math.exp(n)),
+  LN: (n: number) => (n <= 0 ? NUM_ERR : num(Math.log(n))),
+  LOG10: (n: number) => (n <= 0 ? NUM_ERR : num(Math.log10(n))),
+  SIN: (n: number) => finite(Math.sin(n)),
+  COS: (n: number) => finite(Math.cos(n)),
+  TAN: (n: number) => finite(Math.tan(n)),
+  EVEN: (n: number) => num(Math.sign(n) * Math.ceil(Math.abs(n) / 2) * 2),
+  ODD: (n: number) => {
+    const a = Math.ceil(Math.abs(n));
+    return num(Math.sign(n || 1) * (a % 2 === 0 ? a + 1 : a));
+  },
+  FACT: (n: number) => {
+    const k = Math.trunc(n);
+    if (k < 0) return NUM_ERR;
+    let r = 1;
+    for (let i = 2; i <= k; i += 1) r *= i;
+    return finite(r);
+  },
+} as const;
+
+function unaryMath(): FunctionDef[] {
+  return Object.entries(UNARY_MATH).map(([name, fn]) =>
+    defineFunction({ name, args: ["number"] as const, impl: (_c, n) => fn(n) }),
+  );
+}
+
+/** CEILING/FLOOR core: round toward the significance multiple. */
+function roundToSignificance(
+  n: number,
+  significance: number,
+  round: (q: number) => number,
+): CellValue {
+  const sig = significance === 0 ? 1 : significance;
+  if (n === 0) return num(0);
+  if (Math.sign(n) !== Math.sign(sig)) return NUM_ERR;
+  return finite(round(n / sig) * sig);
+}
+
+function gcd2(a: number, b: number): number {
+  return b === 0 ? a : gcd2(b, a % b);
+}
+
+/** Truncated absolute values of all number groups (GCD/LCM input). */
+function integerGroups(groups: readonly (readonly number[])[]): number[] {
+  return groups.flat().map((x) => Math.abs(Math.trunc(x)));
+}
+
 export const mathFunctions: FunctionDef[] = [
   defineFunction({
     name: "SUM",
@@ -70,9 +123,7 @@ export const mathFunctions: FunctionDef[] = [
     variadic: "numbers",
     impl: (_ctx, ...groups) => num(groups.flat().reduce((a, b) => a + b * b, 0)),
   }),
-  defineFunction({ name: "ABS", args: ["number"] as const, impl: (_c, n) => num(Math.abs(n)) }),
-  defineFunction({ name: "SIGN", args: ["number"] as const, impl: (_c, n) => num(Math.sign(n)) }),
-  defineFunction({ name: "INT", args: ["number"] as const, impl: (_c, n) => num(Math.floor(n)) }),
+  ...unaryMath(),
   defineFunction({
     name: "TRUNC",
     args: ["number", "number"] as const,
@@ -110,23 +161,13 @@ export const mathFunctions: FunctionDef[] = [
     name: "CEILING",
     args: ["number", "number"] as const,
     minArgs: 1,
-    impl: (_c, n, significance) => {
-      const sig = significance === 0 ? 1 : significance;
-      if (n === 0) return num(0);
-      if (Math.sign(n) !== Math.sign(sig)) return NUM_ERR;
-      return finite(Math.ceil(n / sig) * sig);
-    },
+    impl: (_c, n, significance) => roundToSignificance(n, significance, Math.ceil),
   }),
   defineFunction({
     name: "FLOOR",
     args: ["number", "number"] as const,
     minArgs: 1,
-    impl: (_c, n, significance) => {
-      const sig = significance === 0 ? 1 : significance;
-      if (n === 0) return num(0);
-      if (Math.sign(n) !== Math.sign(sig)) return NUM_ERR;
-      return finite(Math.floor(n / sig) * sig);
-    },
+    impl: (_c, n, significance) => roundToSignificance(n, significance, Math.floor),
   }),
   defineFunction({
     name: "MOD",
@@ -151,17 +192,6 @@ export const mathFunctions: FunctionDef[] = [
     },
   }),
   defineFunction({
-    name: "SQRT",
-    args: ["number"] as const,
-    impl: (_c, n) => (n < 0 ? NUM_ERR : num(Math.sqrt(n))),
-  }),
-  defineFunction({ name: "EXP", args: ["number"] as const, impl: (_c, n) => finite(Math.exp(n)) }),
-  defineFunction({
-    name: "LN",
-    args: ["number"] as const,
-    impl: (_c, n) => (n <= 0 ? NUM_ERR : num(Math.log(n))),
-  }),
-  defineFunction({
     name: "LOG",
     args: ["number", "number"] as const,
     minArgs: 1,
@@ -171,32 +201,14 @@ export const mathFunctions: FunctionDef[] = [
       return finite(Math.log(n) / Math.log(b));
     },
   }),
-  defineFunction({
-    name: "LOG10",
-    args: ["number"] as const,
-    impl: (_c, n) => (n <= 0 ? NUM_ERR : num(Math.log10(n))),
-  }),
   defineFunction({ name: "PI", args: [] as const, impl: () => num(Math.PI) }),
-  defineFunction({
-    name: "FACT",
-    args: ["number"] as const,
-    impl: (_c, n) => {
-      const k = Math.trunc(n);
-      if (k < 0) return NUM_ERR;
-      let r = 1;
-      for (let i = 2; i <= k; i += 1) r *= i;
-      return finite(r);
-    },
-  }),
   defineFunction({
     name: "GCD",
     args: [] as const,
     variadic: "numbers",
     impl: (_c, ...groups) => {
-      const all = groups.flat().map((x) => Math.abs(Math.trunc(x)));
-      if (all.length === 0) return num(0);
-      const gcd2 = (a: number, b: number): number => (b === 0 ? a : gcd2(b, a % b));
-      return num(all.reduce(gcd2));
+      const all = integerGroups(groups);
+      return num(all.length === 0 ? 0 : all.reduce(gcd2));
     },
   }),
   defineFunction({
@@ -204,39 +216,10 @@ export const mathFunctions: FunctionDef[] = [
     args: [] as const,
     variadic: "numbers",
     impl: (_c, ...groups) => {
-      const all = groups.flat().map((x) => Math.abs(Math.trunc(x)));
+      const all = integerGroups(groups);
       if (all.length === 0) return num(0);
-      const gcd2 = (a: number, b: number): number => (b === 0 ? a : gcd2(b, a % b));
       return finite(all.reduce((a, b) => (a / gcd2(a, b)) * b));
     },
-  }),
-  defineFunction({
-    name: "EVEN",
-    args: ["number"] as const,
-    impl: (_c, n) => num(Math.sign(n) * Math.ceil(Math.abs(n) / 2) * 2),
-  }),
-  defineFunction({
-    name: "ODD",
-    args: ["number"] as const,
-    impl: (_c, n) => {
-      const a = Math.ceil(Math.abs(n));
-      return num(Math.sign(n || 1) * (a % 2 === 0 ? a + 1 : a));
-    },
-  }),
-  defineFunction({
-    name: "SIN",
-    args: ["number"] as const,
-    impl: (_c, n) => finite(Math.sin(n)),
-  }),
-  defineFunction({
-    name: "COS",
-    args: ["number"] as const,
-    impl: (_c, n) => finite(Math.cos(n)),
-  }),
-  defineFunction({
-    name: "TAN",
-    args: ["number"] as const,
-    impl: (_c, n) => finite(Math.tan(n)),
   }),
   defineFunction({
     name: "RAND",

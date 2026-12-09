@@ -7,7 +7,13 @@ import type { CellCoord, RangeCoord } from "./address";
 import { sharedInterner } from "./interner";
 import type { CellValue } from "@/engine/types";
 
-export type BinaryOp = "+" | "-" | "*" | "/" | "^" | "&" | "=" | "<>" | "<" | "<=" | ">" | ">=";
+export const BINARY_OPS = ["+", "-", "*", "/", "^", "&", "=", "<>", "<", "<=", ">", ">="] as const;
+
+export type BinaryOp = (typeof BINARY_OPS)[number];
+
+export const UNARY_OPS = ["-", "+", "%"] as const;
+
+export type UnaryOp = (typeof UNARY_OPS)[number];
 
 export type Node =
   | { readonly type: "literal"; readonly value: CellValue }
@@ -25,7 +31,7 @@ export type Node =
       readonly coord: CellCoord;
     }
   | { readonly type: "name"; readonly name: string }
-  | { readonly type: "unary"; readonly op: "-" | "+" | "%"; readonly operand: Node }
+  | { readonly type: "unary"; readonly op: UnaryOp; readonly operand: Node }
   | { readonly type: "binary"; readonly op: BinaryOp; readonly left: Node; readonly right: Node }
   | {
       readonly type: "call";

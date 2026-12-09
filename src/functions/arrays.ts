@@ -13,6 +13,7 @@ import { toBoolean, toNumber } from "@/engine/coercion";
 import {
   CALC_ERR,
   EMPTY,
+  makeRange,
   NA_ERR,
   num,
   SPILL_ERR,
@@ -25,18 +26,6 @@ import { defineArrayFunction, type EvalContext, type FunctionDef } from "./regis
 
 /** Largest array SEQUENCE/RANDARRAY will materialize. */
 const MAX_ARRAY_CELLS = 8_388_608;
-
-function makeRange(ctx: EvalContext, rows: number, cols: number, values: CellValue[]): RangeValue {
-  return {
-    kind: "range",
-    rows,
-    cols,
-    values,
-    originRow: ctx.originRow,
-    originCol: ctx.originCol,
-    sheet: undefined,
-  };
-}
 
 function at(range: RangeValue, r: number, c: number): CellValue {
   return range.values[r * range.cols + c] ?? EMPTY;
@@ -52,6 +41,54 @@ function colOf(range: RangeValue, c: number): CellValue[] {
   const out: CellValue[] = [];
   for (let r = 0; r < range.rows; r += 1) out.push(at(range, r, c));
   return out;
+}
+
+/** Rows of the array, or columns when byCol is set. */
+function linesOf(array: RangeValue, byCol: boolean): CellValue[][] {
+  const lines: CellValue[][] = [];
+  if (byCol) {
+    for (let c = 0; c < array.cols; c += 1) lines.push(colOf(array, c));
+  } else {
+    for (let r = 0; r < array.rows; r += 1) lines.push(rowOf(array, r));
+  }
+  return lines;
+}
+
+/** Reassemble lines (from {@link linesOf}) into a range. */
+function rangeFromLines(
+  ctx: EvalContext,
+  lines: readonly CellValue[][],
+  rows: number,
+  cols: number,
+  byCol: boolean,
+): RangeValue {
+  const values: CellValue[] = [];
+  if (byCol) {
+    for (let r = 0; r < rows; r += 1) {
+      for (const line of lines) values.push(line[r] ?? EMPTY);
+    }
+  } else {
+    for (const line of lines) values.push(...line);
+  }
+  return makeRange(rows, cols, values, ctx.originRow, ctx.originCol);
+}
+
+interface SortKey {
+  readonly direction: 1 | -1;
+  readonly keyAt: (lineIndex: number) => CellValue;
+}
+
+/** Stable-sort line indices by the given keys, first key dominant. */
+function sortIndices(count: number, keys: readonly SortKey[]): number[] {
+  const order = Array.from({ length: count }, (_v, i) => i);
+  order.sort((a, b) => {
+    for (const key of keys) {
+      const cmp = compareForSort(key.keyAt(a), key.keyAt(b), key.direction);
+      if (cmp !== 0) return cmp;
+    }
+    return 0;
+  });
+  return order;
 }
 
 /** Equality key with Excel comparison semantics (text case-insensitive). */
@@ -108,32 +145,34 @@ function compareForSort(a: CellValue, b: CellValue, direction: 1 | -1): number {
   return direction * cmp;
 }
 
-/** Parse an optional numeric argument; EMPTY yields the default. */
-function optNumber(v: EvalValue, fallback: number): number | CellValue {
+/** Parse an optional argument; EMPTY yields the default. */
+function optArg<T>(
+  v: EvalValue,
+  fallback: T,
+  convert: (cell: CellValue) => T | CellValue,
+): T | CellValue {
   if (v.kind !== "range" && v.kind === "empty") return fallback;
   if (v.kind === "range") {
     if (v.rows * v.cols !== 1) return VALUE_ERR;
     const first = v.values[0] ?? EMPTY;
     if (first.kind === "empty") return fallback;
-    const n = toNumber(first);
-    return n.kind === "number" ? n.value : n;
+    return convert(first);
   }
-  const n = toNumber(v);
-  return n.kind === "number" ? n.value : n;
+  return convert(v);
 }
 
-/** Parse an optional boolean argument; EMPTY yields the default. */
+function optNumber(v: EvalValue, fallback: number): number | CellValue {
+  return optArg(v, fallback, (cell) => {
+    const n = toNumber(cell);
+    return n.kind === "number" ? n.value : n;
+  });
+}
+
 function optBoolean(v: EvalValue, fallback: boolean): boolean | CellValue {
-  if (v.kind !== "range" && v.kind === "empty") return fallback;
-  if (v.kind === "range") {
-    if (v.rows * v.cols !== 1) return VALUE_ERR;
-    const first = v.values[0] ?? EMPTY;
-    if (first.kind === "empty") return fallback;
-    const b = toBoolean(first);
+  return optArg(v, fallback, (cell) => {
+    const b = toBoolean(cell);
     return b.kind === "boolean" ? b.value : b;
-  }
-  const b = toBoolean(v);
-  return b.kind === "boolean" ? b.value : b;
+  });
 }
 
 /** Flatten a scalar-or-array numeric argument to a list. */
@@ -177,7 +216,7 @@ export const arrayFunctions: FunctionDef[] = [
           values.push(...rowOf(array, r));
         }
         if (kept === 0) return filterEmpty(ifEmpty);
-        return makeRange(ctx, kept, array.cols, values);
+        return makeRange(kept, array.cols, values, ctx.originRow, ctx.originCol);
       }
       for (let c = 0; c < array.cols; c += 1) {
         if (keep[c]) kept += 1;
@@ -188,7 +227,7 @@ export const arrayFunctions: FunctionDef[] = [
           if (keep[c]) values.push(at(array, r, c));
         }
       }
-      return makeRange(ctx, array.rows, kept, values);
+      return makeRange(array.rows, kept, values, ctx.originRow, ctx.originCol);
     },
   }),
   defineArrayFunction({
@@ -214,28 +253,21 @@ export const arrayFunctions: FunctionDef[] = [
         keys.push({ index: index - 1, direction: rawOrder });
       }
       if (orders.length !== 1 && orders.length !== indices.length) return VALUE_ERR;
-      const lines: CellValue[][] = [];
-      if (byCol) {
-        for (let c = 0; c < array.cols; c += 1) lines.push(colOf(array, c));
-      } else {
-        for (let r = 0; r < array.rows; r += 1) lines.push(rowOf(array, r));
-      }
-      lines.sort((a, b) => {
-        for (const key of keys) {
-          const cmp = compareForSort(a[key.index] ?? EMPTY, b[key.index] ?? EMPTY, key.direction);
-          if (cmp !== 0) return cmp;
-        }
-        return 0;
-      });
-      const values: CellValue[] = [];
-      if (byCol) {
-        for (let r = 0; r < array.rows; r += 1) {
-          for (const line of lines) values.push(line[r] ?? EMPTY);
-        }
-      } else {
-        for (const line of lines) values.push(...line);
-      }
-      return makeRange(ctx, array.rows, array.cols, values);
+      const lines = linesOf(array, byCol);
+      const order = sortIndices(
+        lines.length,
+        keys.map((key) => ({
+          direction: key.direction,
+          keyAt: (i: number) => lines[i]?.[key.index] ?? EMPTY,
+        })),
+      );
+      return rangeFromLines(
+        ctx,
+        order.map((i) => lines[i] ?? []),
+        array.rows,
+        array.cols,
+        byCol,
+      );
     },
   }),
   defineArrayFunction({
@@ -270,14 +302,13 @@ export const arrayFunctions: FunctionDef[] = [
         keys.push({ values: mode ? colOf(byArg, 0) : rowOf(byArg, 0), direction });
       }
       if (keys.length === 0 || rowMode === undefined) return VALUE_ERR;
-      const order = Array.from({ length: rowMode ? array.rows : array.cols }, (_v, i) => i);
-      order.sort((a, b) => {
-        for (const key of keys) {
-          const cmp = compareForSort(key.values[a] ?? EMPTY, key.values[b] ?? EMPTY, key.direction);
-          if (cmp !== 0) return cmp;
-        }
-        return 0;
-      });
+      const order = sortIndices(
+        rowMode ? array.rows : array.cols,
+        keys.map((key) => ({
+          direction: key.direction,
+          keyAt: (i: number) => key.values[i] ?? EMPTY,
+        })),
+      );
       const values: CellValue[] = [];
       if (rowMode) {
         for (const r of order) values.push(...rowOf(array, r));
@@ -286,7 +317,7 @@ export const arrayFunctions: FunctionDef[] = [
           for (const c of order) values.push(at(array, r, c));
         }
       }
-      return makeRange(ctx, array.rows, array.cols, values);
+      return makeRange(array.rows, array.cols, values, ctx.originRow, ctx.originCol);
     },
   }),
   defineArrayFunction({
@@ -298,12 +329,7 @@ export const arrayFunctions: FunctionDef[] = [
       if (isError(byCol)) return byCol;
       const exactlyOnce = optBoolean(exactlyOnceArg, false);
       if (isError(exactlyOnce)) return exactlyOnce;
-      const lines: CellValue[][] = [];
-      if (byCol) {
-        for (let c = 0; c < array.cols; c += 1) lines.push(colOf(array, c));
-      } else {
-        for (let r = 0; r < array.rows; r += 1) lines.push(rowOf(array, r));
-      }
+      const lines = linesOf(array, byCol);
       const counts = new Map<string, number>();
       const keys = lines.map((line) => line.map(cellKey).join("\u0001"));
       for (const key of keys) counts.set(key, (counts.get(key) ?? 0) + 1);
@@ -319,15 +345,9 @@ export const arrayFunctions: FunctionDef[] = [
         }
       }
       if (kept.length === 0) return CALC_ERR;
-      const values: CellValue[] = [];
-      if (byCol) {
-        for (let r = 0; r < array.rows; r += 1) {
-          for (const line of kept) values.push(line[r] ?? EMPTY);
-        }
-        return makeRange(ctx, array.rows, kept.length, values);
-      }
-      for (const line of kept) values.push(...line);
-      return makeRange(ctx, kept.length, array.cols, values);
+      return byCol
+        ? rangeFromLines(ctx, kept, array.rows, kept.length, true)
+        : rangeFromLines(ctx, kept, kept.length, array.cols, false);
     },
   }),
   defineArrayFunction({
@@ -349,7 +369,7 @@ export const arrayFunctions: FunctionDef[] = [
       if (r * c > MAX_ARRAY_CELLS) return SPILL_ERR;
       const values: CellValue[] = [];
       for (let i = 0; i < r * c; i += 1) values.push(num(start + i * step));
-      return makeRange(ctx, r, c, values);
+      return makeRange(r, c, values, ctx.originRow, ctx.originCol);
     },
   }),
   defineArrayFunction({
@@ -381,7 +401,7 @@ export const arrayFunctions: FunctionDef[] = [
         const u = ctx.random();
         values.push(num(integer ? lo + Math.floor(u * (hi - lo + 1)) : lo + u * (hi - lo)));
       }
-      return makeRange(ctx, r, c, values);
+      return makeRange(r, c, values, ctx.originRow, ctx.originCol);
     },
   }),
   defineArrayFunction({
@@ -404,7 +424,7 @@ export const arrayFunctions: FunctionDef[] = [
       for (let i = 0; i < takeRows; i += 1) {
         for (let j = 0; j < takeCols; j += 1) values.push(at(array, r0 + i, c0 + j));
       }
-      return makeRange(ctx, takeRows, takeCols, values);
+      return makeRange(takeRows, takeCols, values, ctx.originRow, ctx.originCol);
     },
   }),
   defineArrayFunction({
@@ -428,7 +448,7 @@ export const arrayFunctions: FunctionDef[] = [
       for (let i = 0; i < outRows; i += 1) {
         for (let j = 0; j < outCols; j += 1) values.push(at(array, r0 + i, c0 + j));
       }
-      return makeRange(ctx, outRows, outCols, values);
+      return makeRange(outRows, outCols, values, ctx.originRow, ctx.originCol);
     },
   }),
   defineArrayFunction({
@@ -436,38 +456,14 @@ export const arrayFunctions: FunctionDef[] = [
     args: ["range"] as const,
     variadic: "range",
     minArgs: 1,
-    impl: (ctx, ...arrays) => {
-      const rows = Math.max(...arrays.map((a) => a.rows));
-      const cols = arrays.reduce((sum, a) => sum + a.cols, 0);
-      const values: CellValue[] = [];
-      for (let r = 0; r < rows; r += 1) {
-        for (const a of arrays) {
-          for (let c = 0; c < a.cols; c += 1) {
-            values.push(r < a.rows ? at(a, r, c) : NA_ERR);
-          }
-        }
-      }
-      return makeRange(ctx, rows, cols, values);
-    },
+    impl: (ctx, ...arrays) => stackArrays(ctx, arrays, true),
   }),
   defineArrayFunction({
     name: "VSTACK",
     args: ["range"] as const,
     variadic: "range",
     minArgs: 1,
-    impl: (ctx, ...arrays) => {
-      const cols = Math.max(...arrays.map((a) => a.cols));
-      const rows = arrays.reduce((sum, a) => sum + a.rows, 0);
-      const values: CellValue[] = [];
-      for (const a of arrays) {
-        for (let r = 0; r < a.rows; r += 1) {
-          for (let c = 0; c < cols; c += 1) {
-            values.push(c < a.cols ? at(a, r, c) : NA_ERR);
-          }
-        }
-      }
-      return makeRange(ctx, rows, cols, values);
-    },
+    impl: (ctx, ...arrays) => stackArrays(ctx, arrays, false),
   }),
   defineArrayFunction({
     name: "TRANSPOSE",
@@ -477,7 +473,7 @@ export const arrayFunctions: FunctionDef[] = [
       for (let c = 0; c < array.cols; c += 1) {
         for (let r = 0; r < array.rows; r += 1) values.push(at(array, r, c));
       }
-      return makeRange(ctx, array.cols, array.rows, values);
+      return makeRange(array.cols, array.rows, values, ctx.originRow, ctx.originCol);
     },
   }),
 ];
@@ -486,4 +482,40 @@ function filterEmpty(ifEmpty: EvalValue): EvalValue {
   if (ifEmpty.kind === "range") return ifEmpty;
   if (ifEmpty.kind === "empty") return CALC_ERR;
   return ifEmpty;
+}
+
+/**
+ * Stack arrays along one axis, padding the other axis with #N/A:
+ * horizontal stacking aligns rows, vertical stacking aligns columns.
+ */
+function stackArrays(
+  ctx: EvalContext,
+  arrays: readonly RangeValue[],
+  horizontal: boolean,
+): RangeValue {
+  const rows = horizontal
+    ? Math.max(...arrays.map((a) => a.rows))
+    : arrays.reduce((sum, a) => sum + a.rows, 0);
+  const cols = horizontal
+    ? arrays.reduce((sum, a) => sum + a.cols, 0)
+    : Math.max(...arrays.map((a) => a.cols));
+  const values: CellValue[] = [];
+  if (horizontal) {
+    for (let r = 0; r < rows; r += 1) {
+      for (const a of arrays) {
+        for (let c = 0; c < a.cols; c += 1) {
+          values.push(r < a.rows ? at(a, r, c) : NA_ERR);
+        }
+      }
+    }
+  } else {
+    for (const a of arrays) {
+      for (let r = 0; r < a.rows; r += 1) {
+        for (let c = 0; c < cols; c += 1) {
+          values.push(c < a.cols ? at(a, r, c) : NA_ERR);
+        }
+      }
+    }
+  }
+  return makeRange(rows, cols, values, ctx.originRow, ctx.originCol);
 }
