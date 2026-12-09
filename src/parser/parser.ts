@@ -478,9 +478,25 @@ class Parser {
 
   private parsePostfix(): Node {
     let node = this.parsePrimary();
-    while (this.tok.kind === T_PERCENT) {
-      this.advance();
-      node = { type: "unary", op: "%", operand: node };
+    for (;;) {
+      if (this.tok.kind === T_PERCENT) {
+        this.advance();
+        node = { type: "unary", op: "%", operand: node };
+        continue;
+      }
+      // Spill-range operator: a bare "#" token (lexed as an error-literal
+      // ident with no error name) after a cell reference.
+      if (this.tok.kind === T_IDENT && this.tok.text === "#" && node.type === "reference") {
+        this.advance();
+        node = {
+          type: "spillref",
+          sheet: node.sheet,
+          sheetId: node.sheetId,
+          coord: node.coord,
+        };
+        continue;
+      }
+      break;
     }
     return node;
   }
@@ -740,6 +756,10 @@ function errorLiteral(text: string): CellValue | undefined {
       return err("#N/A");
     case "#NULL!":
       return err("#NULL!");
+    case "#SPILL!":
+      return err("#SPILL!");
+    case "#CALC!":
+      return err("#CALC!");
     default:
       return undefined;
   }

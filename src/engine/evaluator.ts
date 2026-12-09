@@ -5,7 +5,16 @@
  */
 import { normalizeRange, type RangeCoord } from "../parser/address.js";
 import type { Node } from "../parser/ast.js";
-import { arithmetic, compareOp, concatValues, scalarize, toBoolean, toNumber } from "./coercion.js";
+import {
+  arithmetic,
+  broadcastPick,
+  broadcastShape,
+  compareOp,
+  concatValues,
+  scalarize,
+  toBoolean,
+  toNumber,
+} from "./coercion.js";
 import type { EvalContext, FunctionRegistry } from "../functions/registry.js";
 import {
   bool,
@@ -26,6 +35,12 @@ export interface WorkbookReader {
   /** Canonical sheet name for a case-insensitive lookup, if it exists. */
   resolveSheetName(sheet: string): string | undefined;
   resolveName(name: string): EvalValue | undefined;
+  /**
+   * Resolve a spill-range reference (A1#): the anchor's active spill
+   * range, #SPILL! when the anchor's spill is blocked, #REF! when the
+   * anchor holds no spill.
+   */
+  getSpillRange(sheet: string, row: number, col: number): EvalValue;
 }
 
 export class Evaluator {
@@ -80,6 +95,19 @@ export class Evaluator {
         endCol: r.endCol,
       };
     }
+    if (node.type === "spillref") {
+      const sheet =
+        this.reader.resolveSheetName(node.sheet ?? currentSheet) ?? node.sheet ?? currentSheet;
+      const spill = this.reader.getSpillRange(sheet, node.coord.row, node.coord.col);
+      if (spill.kind !== "range") return undefined;
+      return {
+        sheet,
+        startRow: node.coord.row,
+        startCol: node.coord.col,
+        endRow: node.coord.row + spill.rows - 1,
+        endCol: node.coord.col + spill.cols - 1,
+      };
+    }
     if (node.type === "name") {
       return undefined;
     }
@@ -120,6 +148,12 @@ export class Evaluator {
         const r: RangeCoord = normalizeRange(node.range);
         const sheet = this.reader.resolveSheetName(r.sheet ?? ctx.sheet) ?? r.sheet ?? ctx.sheet;
         return this.readRange(sheet, r.startRow, r.startCol, r.endRow, r.endCol);
+      }
+      case "spillref": {
+        const wanted = node.sheet ?? ctx.sheet;
+        const sheet = this.reader.resolveSheetName(wanted);
+        if (sheet === undefined) return REF_ERR;
+        return this.reader.getSpillRange(sheet, node.coord.row, node.coord.col);
       }
       case "name": {
         const v = this.reader.resolveName(node.name);
@@ -194,27 +228,15 @@ export class Evaluator {
           }
         };
         if (leftEval.kind === "range" || rightEval.kind === "range") {
-          // Array broadcasting: scalar operands repeat; range shapes must
-          // match on each axis or be 1 on that axis.
-          const rows = Math.max(
-            leftEval.kind === "range" ? leftEval.rows : 1,
-            rightEval.kind === "range" ? rightEval.rows : 1,
-          );
-          const cols = Math.max(
-            leftEval.kind === "range" ? leftEval.cols : 1,
-            rightEval.kind === "range" ? rightEval.cols : 1,
-          );
-          const pick = (v: EvalValue, r: number, c: number): CellValue => {
-            if (v.kind !== "range") return v;
-            const rr = v.rows === 1 ? 0 : r;
-            const cc = v.cols === 1 ? 0 : c;
-            if (rr >= v.rows || cc >= v.cols) return VALUE_ERR;
-            return v.values[rr * v.cols + cc] ?? EMPTY;
-          };
+          // Array broadcasting: scalar operands repeat; a length-1 axis
+          // repeats; mismatched extents pad with #N/A.
+          const { rows, cols } = broadcastShape([leftEval, rightEval]);
           const values: CellValue[] = [];
           for (let r = 0; r < rows; r += 1) {
             for (let c = 0; c < cols; c += 1) {
-              values.push(applyBinary(pick(leftEval, r, c), pick(rightEval, r, c)));
+              values.push(
+                applyBinary(broadcastPick(leftEval, r, c), broadcastPick(rightEval, r, c)),
+              );
             }
           }
           const origin =

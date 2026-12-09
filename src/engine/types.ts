@@ -9,7 +9,16 @@
  */
 
 export type ErrorCode =
-  "#DIV/0!" | "#VALUE!" | "#REF!" | "#NAME?" | "#NUM!" | "#N/A" | "#NULL!" | "#CYCLE!";
+  | "#DIV/0!"
+  | "#VALUE!"
+  | "#REF!"
+  | "#NAME?"
+  | "#NUM!"
+  | "#N/A"
+  | "#NULL!"
+  | "#CYCLE!"
+  | "#SPILL!"
+  | "#CALC!";
 
 export type CellValue =
   | { readonly kind: "empty" }
@@ -33,6 +42,8 @@ export const NUM_ERR: CellValue = err("#NUM!");
 export const NA_ERR: CellValue = err("#N/A");
 export const NULL_ERR: CellValue = err("#NULL!");
 export const CYCLE_ERR: CellValue = err("#CYCLE!");
+export const SPILL_ERR: CellValue = err("#SPILL!");
+export const CALC_ERR: CellValue = err("#CALC!");
 
 /** A rectangular block of values produced by a range or array constant. */
 export interface RangeValue {

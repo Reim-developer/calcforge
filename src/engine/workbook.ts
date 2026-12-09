@@ -5,7 +5,8 @@
  */
 /**
  * Workbook: sheets of cells, formula parsing, dependency graph with
- * incremental recalculation, and cycle detection.
+ * incremental recalculation, cycle detection, and dynamic-array
+ * spilling.
  *
  * Recalculation model: evaluating a formula cell recursively evaluates
  * its precedents first (depth-first). A cell currently on the evaluation
@@ -14,11 +15,21 @@
  * dirty (including formulas whose ranges contain the changed cell);
  * dirty cells re-evaluate lazily on next read, or eagerly via
  * recalculate().
+ *
+ * Spilling: a formula whose result is an array larger than 1x1 writes
+ * its values into the rectangle anchored at the formula cell. Cells in
+ * the rectangle are projections of the anchor's result. A non-empty
+ * cell inside the rectangle blocks the spill: the anchor yields
+ * #SPILL! and no partial spill occurs. Writing into a spilled cell
+ * obstructs the spill; clearing the obstruction restores it. Spill
+ * ranges resize with the result; vacated cells return to empty.
  */
 import {
   cellKey,
   coordOf,
   coordToA1,
+  MAX_COL,
+  MAX_ROW,
   normalizeRange,
   rangeContains,
   type CellAddress,
@@ -42,6 +53,9 @@ import {
   EMPTY,
   err,
   NAME_ERR,
+  num,
+  REF_ERR,
+  SPILL_ERR,
   toCellValue,
   type CellInput,
   type CellValue,
@@ -59,6 +73,13 @@ export interface WorkbookOptions {
   readonly functions?: FunctionRegistry;
 }
 
+interface SpillState {
+  readonly rows: number;
+  readonly cols: number;
+  /** Materialized values (empty elements become 0), row-major. */
+  readonly values: readonly CellValue[];
+}
+
 interface CellRecord {
   readonly sheet: string;
   readonly row: number;
@@ -71,6 +92,14 @@ interface CellRecord {
   dirty: boolean;
   volatile: boolean;
   parseError: boolean;
+  /** Active spill owned by this cell, when its result is an array. */
+  spill: SpillState | undefined;
+  /** Rectangle size of the most recent spill attempt (clamped to sheet). */
+  spillAttempt: { readonly rows: number; readonly cols: number } | undefined;
+  /** True when the spill attempt forms a cycle through its own rectangle. */
+  spillCycle: boolean;
+  /** Key of the spill anchor covering this cell, if any. */
+  spillOwner: string | undefined;
 }
 
 /**
@@ -150,9 +179,13 @@ export class Workbook implements WorkbookReader {
   private readonly randomFn: () => number;
   /** Evaluation stack for cycle detection: keys currently evaluating. */
   private readonly evaluating = new Set<string>();
+  /** Per-evaluation read sets, for spill-cycle detection. */
+  private readonly readFrames: Set<string>[] = [];
   /** Lazily built dependents index; invalidated when formulas change. */
   private dependentsIndex: Map<string, CellRecord[]> | undefined;
   private rangeDependents: CellRecord[] = [];
+  /** Anchors with a spill attempt; their rectangles watch for changes. */
+  private spillWatch: CellRecord[] = [];
   private readonly cycleMembers = new Set<string>();
 
   constructor(options: WorkbookOptions = {}) {
@@ -238,6 +271,10 @@ export class Workbook implements WorkbookReader {
         dirty: false,
         volatile: false,
         parseError: false,
+        spill: undefined,
+        spillAttempt: undefined,
+        spillCycle: false,
+        spillOwner: undefined,
       };
       sheetMap?.set(key, rec);
     }
@@ -247,6 +284,10 @@ export class Workbook implements WorkbookReader {
   setCell(sheet: string, address: CellAddress | string, value: CellInput): void {
     const coord = coordOf(address);
     const rec = this.record(sheet, coord.row, coord.col);
+    const oldRect = rec.spill ?? rec.spillAttempt;
+    this.teardownSpill(rec);
+    rec.spillAttempt = undefined;
+    rec.spillCycle = false;
     rec.formula = undefined;
     rec.ast = undefined;
     rec.precedents = undefined;
@@ -255,12 +296,17 @@ export class Workbook implements WorkbookReader {
     rec.literal = toCellValue(value);
     rec.cached = rec.literal;
     rec.dirty = false;
+    this.dirtyRectDependents(rec, [oldRect]);
     this.markDependentsDirty(sheet, coord.row, coord.col);
   }
 
   setFormula(sheet: string, address: CellAddress | string, formula: string): void {
     const coord = coordOf(address);
     const rec = this.record(sheet, coord.row, coord.col);
+    const oldRect = rec.spill ?? rec.spillAttempt;
+    this.teardownSpill(rec);
+    rec.spillAttempt = undefined;
+    rec.spillCycle = false;
     const body = formula.startsWith("=") ? formula.slice(1) : formula;
     rec.formula = body;
     rec.literal = EMPTY;
@@ -277,6 +323,7 @@ export class Workbook implements WorkbookReader {
     }
     rec.dirty = true;
     this.dependentsIndex = undefined;
+    this.dirtyRectDependents(rec, [oldRect]);
     this.markDependentsDirty(sheet, coord.row, coord.col);
   }
 
@@ -294,13 +341,120 @@ export class Workbook implements WorkbookReader {
   // --- WorkbookReader -----------------------------------------------------
 
   getCellValue(sheet: string, r: number, c: number): CellValue {
-    const rec = this.sheets.get(sheet)?.get(cellKey(sheet, r, c));
+    const key = cellKey(sheet, r, c);
+    for (const frame of this.readFrames) frame.add(key);
+    let rec = this.sheets.get(sheet)?.get(key);
+    const owner = this.spillOwnerOf(sheet, r, c, rec);
+    if (owner && owner !== rec) {
+      // Ensure the anchor's spill state is current, then project.
+      this.getCellValue(owner.sheet, owner.row, owner.col);
+      rec = this.sheets.get(sheet)?.get(key);
+      if (rec?.spillOwner === cellKey(owner.sheet, owner.row, owner.col)) {
+        if (owner.spillCycle) return CYCLE_ERR;
+        if (owner.spill) {
+          const idx = (r - owner.row) * owner.spill.cols + (c - owner.col);
+          return owner.spill.values[idx] ?? EMPTY;
+        }
+      }
+      // The spill was torn down; the cell now stands on its own.
+    }
     if (!rec) return EMPTY;
     if (rec.ast === undefined) {
       return rec.parseError ? err("#NAME?") : rec.literal;
     }
     if (!rec.dirty && !rec.volatile) return rec.cached;
     return this.evaluateRecord(rec);
+  }
+
+  getSpillRange(sheet: string, r: number, c: number): EvalValue {
+    const rec = this.sheets.get(sheet)?.get(cellKey(sheet, r, c));
+    if (rec?.ast === undefined) return REF_ERR;
+    this.getCellValue(sheet, r, c);
+    if (rec.spill) {
+      return {
+        kind: "range",
+        rows: rec.spill.rows,
+        cols: rec.spill.cols,
+        values: rec.spill.values,
+        originRow: r,
+        originCol: c,
+        sheet,
+      };
+    }
+    if (rec.spillCycle) return CYCLE_ERR;
+    if (rec.spillAttempt) return SPILL_ERR;
+    return REF_ERR;
+  }
+
+  /** The anchor whose spill covers (r, c), if any. */
+  private spillOwnerOf(
+    sheet: string,
+    r: number,
+    c: number,
+    rec: CellRecord | undefined,
+  ): CellRecord | undefined {
+    if (rec?.spillOwner) {
+      const owner = this.sheets.get(sheet)?.get(rec.spillOwner);
+      if (owner) return owner;
+    }
+    if (!this.dependentsIndex) this.buildDependentsIndex();
+    for (const owner of this.spillWatch) {
+      if (owner.sheet !== sheet) continue;
+      if (owner.row === r && owner.col === c) continue;
+      if (!owner.dirty && !owner.volatile) continue;
+      if (this.inAttemptRect(owner, r, c)) return owner;
+    }
+    return undefined;
+  }
+
+  private inAttemptRect(owner: CellRecord, r: number, c: number): boolean {
+    const attempt = owner.spillAttempt;
+    if (!attempt) return false;
+    return (
+      r >= owner.row &&
+      r < owner.row + attempt.rows &&
+      c >= owner.col &&
+      c < owner.col + attempt.cols
+    );
+  }
+
+  /** Clear an anchor's spill, returning covered cells to their own state. */
+  private teardownSpill(rec: CellRecord): void {
+    const key = cellKey(rec.sheet, rec.row, rec.col);
+    const rect = rec.spill ?? rec.spillAttempt;
+    if (rect) {
+      const sheetMap = this.sheets.get(rec.sheet);
+      for (let r = rec.row; r < rec.row + rect.rows; r += 1) {
+        for (let c = rec.col; c < rec.col + rect.cols; c += 1) {
+          if (r === rec.row && c === rec.col) continue;
+          const covered = sheetMap?.get(cellKey(rec.sheet, r, c));
+          if (covered?.spillOwner === key) covered.spillOwner = undefined;
+        }
+      }
+    }
+    rec.spill = undefined;
+    rec.spillCycle = false;
+  }
+
+  /** Dirty dependents of every cell in the given rectangles. */
+  private dirtyRectDependents(
+    rec: CellRecord,
+    rects: readonly ({ rows: number; cols: number } | undefined)[],
+  ): void {
+    const seen = new Set<string>();
+    const ownerKey = cellKey(rec.sheet, rec.row, rec.col);
+    for (const rect of rects) {
+      if (!rect) continue;
+      for (let r = rec.row; r < rec.row + rect.rows; r += 1) {
+        for (let c = rec.col; c < rec.col + rect.cols; c += 1) {
+          if (r === rec.row && c === rec.col) continue;
+          const key = cellKey(rec.sheet, r, c);
+          if (seen.has(key)) continue;
+          seen.add(key);
+          this.markDependentsDirty(rec.sheet, r, c, ownerKey);
+        }
+      }
+    }
   }
 
   private evaluateRecord(rec: CellRecord): CellValue {
@@ -312,6 +466,8 @@ export class Workbook implements WorkbookReader {
     }
     if (!rec.ast) return rec.literal;
     this.evaluating.add(key);
+    const frame = new Set<string>();
+    this.readFrames.push(frame);
     try {
       const ctx = this.evaluator.makeContext(
         rec.sheet,
@@ -321,17 +477,101 @@ export class Workbook implements WorkbookReader {
         this.randomFn,
       );
       const result = this.evaluator.evaluate(rec.ast, ctx);
-      let value = scalarize(result, rec.row, rec.col);
-      if (this.cycleMembers.has(key)) {
-        value = CYCLE_ERR;
-        this.cycleMembers.delete(key);
+      const inCycle = this.cycleMembers.has(key);
+      if (inCycle) this.cycleMembers.delete(key);
+      if (result.kind === "range" && result.rows * result.cols > 1) {
+        return this.finishSpill(rec, result, frame, inCycle);
       }
+      const oldRect = rec.spill ?? rec.spillAttempt;
+      this.teardownSpill(rec);
+      rec.spillAttempt = undefined;
+      let value = scalarize(result, rec.row, rec.col);
+      if (inCycle) value = CYCLE_ERR;
       rec.cached = value;
       rec.dirty = false;
+      this.dirtyRectDependents(rec, [oldRect]);
       return value;
     } finally {
+      this.readFrames.pop();
       this.evaluating.delete(key);
     }
+  }
+
+  private finishSpill(
+    rec: CellRecord,
+    result: { rows: number; cols: number; values: readonly CellValue[] },
+    frame: ReadonlySet<string>,
+    inCycle: boolean,
+  ): CellValue {
+    const oldRect = rec.spill ?? rec.spillAttempt;
+    const rows = Math.min(result.rows, MAX_ROW - rec.row + 1);
+    const cols = Math.min(result.cols, MAX_COL - rec.col + 1);
+    const attempt = { rows, cols };
+    // Spill cycle: the result depended on a cell inside its own rectangle.
+    let spillCycle = inCycle;
+    if (!spillCycle) {
+      for (let r = rec.row; r < rec.row + rows && !spillCycle; r += 1) {
+        for (let c = rec.col; c < rec.col + cols; c += 1) {
+          if (r === rec.row && c === rec.col) continue;
+          if (frame.has(cellKey(rec.sheet, r, c))) {
+            spillCycle = true;
+            break;
+          }
+        }
+      }
+    }
+    this.teardownSpill(rec);
+    rec.spillAttempt = attempt;
+    if (!this.spillWatch.includes(rec)) this.spillWatch.push(rec);
+    if (spillCycle) {
+      rec.spillCycle = true;
+      this.claimSpillCells(rec, attempt);
+      rec.cached = CYCLE_ERR;
+      rec.dirty = false;
+      this.dirtyRectDependents(rec, [oldRect, attempt]);
+      return CYCLE_ERR;
+    }
+    const outOfBounds = result.rows > rows || result.cols > cols;
+    if (outOfBounds || this.spillObstructed(rec, attempt)) {
+      rec.cached = SPILL_ERR;
+      rec.dirty = false;
+      this.dirtyRectDependents(rec, [oldRect]);
+      return SPILL_ERR;
+    }
+    const values = result.values.map((v) => (v.kind === "empty" ? num(0) : v));
+    rec.spill = { rows: result.rows, cols: result.cols, values };
+    this.claimSpillCells(rec, attempt);
+    const value = values[0] ?? EMPTY;
+    rec.cached = value;
+    rec.dirty = false;
+    this.dirtyRectDependents(rec, [oldRect, attempt]);
+    return value;
+  }
+
+  private claimSpillCells(rec: CellRecord, rect: { rows: number; cols: number }): void {
+    const key = cellKey(rec.sheet, rec.row, rec.col);
+    for (let r = rec.row; r < rec.row + rect.rows; r += 1) {
+      for (let c = rec.col; c < rec.col + rect.cols; c += 1) {
+        if (r === rec.row && c === rec.col) continue;
+        this.record(rec.sheet, r, c).spillOwner = key;
+      }
+    }
+  }
+
+  private spillObstructed(rec: CellRecord, rect: { rows: number; cols: number }): boolean {
+    const key = cellKey(rec.sheet, rec.row, rec.col);
+    const sheetMap = this.sheets.get(rec.sheet);
+    for (let r = rec.row; r < rec.row + rect.rows; r += 1) {
+      for (let c = rec.col; c < rec.col + rect.cols; c += 1) {
+        if (r === rec.row && c === rec.col) continue;
+        const other = sheetMap?.get(cellKey(rec.sheet, r, c));
+        if (!other) continue;
+        if (other.spillOwner !== undefined && other.spillOwner !== key) return true;
+        if (other.formula !== undefined || other.parseError) return true;
+        if (other.literal.kind !== "empty") return true;
+      }
+    }
+    return false;
   }
 
   // --- dependency management ----------------------------------------------
@@ -358,6 +598,7 @@ export class Workbook implements WorkbookReader {
         case "literal":
         case "reference":
         case "range":
+        case "spillref":
         case "name":
         case "missing":
         case "error":
@@ -371,8 +612,10 @@ export class Workbook implements WorkbookReader {
   private buildDependentsIndex(): void {
     this.dependentsIndex = new Map();
     this.rangeDependents = [];
+    this.spillWatch = [];
     for (const sheetMap of this.sheets.values()) {
       for (const rec of sheetMap.values()) {
+        if (rec.spillAttempt || rec.spill) this.spillWatch.push(rec);
         if (!rec.precedents) continue;
         for (const cell of rec.precedents.cells) {
           const key = cellKey(cell.sheet ?? rec.sheet, cell.coord.row, cell.coord.col);
@@ -399,12 +642,20 @@ export class Workbook implements WorkbookReader {
         }
       }
     }
+    // A spill anchor depends on every cell in its attempted rectangle:
+    // a write there can obstruct or unblock the spill.
+    for (const owner of this.spillWatch) {
+      if (owner.sheet !== sheet) continue;
+      if (owner.row === r && owner.col === c) continue;
+      if (this.inAttemptRect(owner, r, c)) out.push(owner);
+    }
     return out;
   }
 
-  private markDependentsDirty(sheet: string, r: number, c: number): void {
+  private markDependentsDirty(sheet: string, r: number, c: number, excludeKey?: string): void {
     const queue: { sheet: string; row: number; col: number }[] = [{ sheet, row: r, col: c }];
     const seen = new Set<string>([cellKey(sheet, r, c)]);
+    if (excludeKey) seen.add(excludeKey);
     while (queue.length > 0) {
       const current = queue.shift();
       if (!current) break;
@@ -414,6 +665,20 @@ export class Workbook implements WorkbookReader {
         seen.add(key);
         dep.dirty = true;
         queue.push({ sheet: dep.sheet, row: dep.row, col: dep.col });
+        // Dependents of spilled cells depend on the anchor transitively:
+        // enqueue the anchor's rectangle so they are dirtied too.
+        const rect = dep.spill ?? dep.spillAttempt;
+        if (rect) {
+          for (let rr = dep.row; rr < dep.row + rect.rows; rr += 1) {
+            for (let cc = dep.col; cc < dep.col + rect.cols; cc += 1) {
+              if (rr === dep.row && cc === dep.col) continue;
+              const cellK = cellKey(dep.sheet, rr, cc);
+              if (seen.has(cellK)) continue;
+              seen.add(cellK);
+              queue.push({ sheet: dep.sheet, row: rr, col: cc });
+            }
+          }
+        }
       }
     }
   }

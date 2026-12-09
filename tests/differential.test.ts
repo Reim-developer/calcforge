@@ -100,6 +100,14 @@ const KNOWN_DIVERGENCES: Record<string, Divergence> = {
     classification: "oracle: LibreOffice missing-sheet error is #NAME?; Excel is #REF!",
     expected: "#REF!",
   },
+  // An array constant spills in Excel dynamic arrays; B10 below holds a
+  // formula, so the spill is blocked. LibreOffice applies legacy
+  // implicit intersection and shows the top-left element.
+  "nested:Sheet1!B9": {
+    classification:
+      "oracle: LibreOffice does not spill array constants; Excel spills and B10 obstructs",
+    expected: "#SPILL!",
+  },
 };
 
 function valuesMatch(actual: CellValue, expected: CellValue): boolean {

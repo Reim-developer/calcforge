@@ -18,6 +18,12 @@ export type Node =
       readonly coord: CellCoord;
     }
   | { readonly type: "range"; readonly range: RangeCoord }
+  | {
+      readonly type: "spillref";
+      readonly sheet: string | undefined;
+      readonly sheetId: number | undefined;
+      readonly coord: CellCoord;
+    }
   | { readonly type: "name"; readonly name: string }
   | { readonly type: "unary"; readonly op: "-" | "+" | "%"; readonly operand: Node }
   | { readonly type: "binary"; readonly op: BinaryOp; readonly left: Node; readonly right: Node }
@@ -37,12 +43,18 @@ export interface Precedents {
   readonly cells: readonly { readonly sheet: string | undefined; readonly coord: CellCoord }[];
   readonly ranges: readonly RangeCoord[];
   readonly names: readonly string[];
+  /** Spill-range references (A1#): precedents are the anchor cell plus its spill range. */
+  readonly spillRefs: readonly {
+    readonly sheet: string | undefined;
+    readonly coord: CellCoord;
+  }[];
 }
 
 export function collectPrecedents(node: Node): Precedents {
   const cells: { sheet: string | undefined; coord: CellCoord }[] = [];
   const ranges: RangeCoord[] = [];
   const names: string[] = [];
+  const spillRefs: { sheet: string | undefined; coord: CellCoord }[] = [];
   const walk = (n: Node): void => {
     switch (n.type) {
       case "reference":
@@ -51,6 +63,12 @@ export function collectPrecedents(node: Node): Precedents {
           coord: n.coord,
         });
         break;
+      case "spillref": {
+        const sheet = n.sheetId !== undefined ? sharedInterner.sheetName(n.sheetId) : n.sheet;
+        cells.push({ sheet, coord: n.coord });
+        spillRefs.push({ sheet, coord: n.coord });
+        break;
+      }
       case "range":
         ranges.push(n.range);
         break;
@@ -77,5 +95,5 @@ export function collectPrecedents(node: Node): Precedents {
     }
   };
   walk(node);
-  return { cells, ranges, names };
+  return { cells, ranges, names, spillRefs };
 }

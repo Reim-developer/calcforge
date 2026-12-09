@@ -20,7 +20,14 @@
  * Variadic functions declare a trailing "..." kind via `variadic`.
  * Lazy functions receive unevaluated argument nodes plus an evaluator.
  */
-import { scalarize, toBoolean, toNumber, toText } from "../engine/coercion.js";
+import {
+  broadcastPick,
+  broadcastShape,
+  scalarize,
+  toBoolean,
+  toNumber,
+  toText,
+} from "../engine/coercion.js";
 import type { Node } from "../parser/ast.js";
 import { sharedInterner } from "../parser/interner.js";
 import {
@@ -88,7 +95,7 @@ export interface FunctionDef {
   readonly minArgs: number;
   readonly maxArgs: number;
   readonly volatile: boolean;
-  readonly invoke: (ctx: EvalContext, args: readonly Node[]) => CellValue;
+  readonly invoke: (ctx: EvalContext, args: readonly Node[]) => EvalValue;
 }
 
 export interface SpecBase<S extends readonly ArgKind[]> {
@@ -130,19 +137,149 @@ export function defineFunction<
     volatile: spec.volatile ?? false,
     invoke: (ctx, argNodes) => {
       if (argNodes.length < minArgs || argNodes.length > maxArgs) return VALUE_ERR;
+      const impl = spec.impl as (ctx: EvalContext, ...args: unknown[]) => CellValue;
+      const evaluated: EvalValue[] = argNodes.map((node) =>
+        node.type === "missing" ? EMPTY : ctx.evaluate(node),
+      );
+      const kindAt = (i: number): ArgKind => (i < kinds.length ? kinds[i] : spec.variadic) ?? "any";
+      // Array lifting: when a scalar-kind argument evaluates to a range
+      // larger than 1x1, the function applies element-wise with Excel
+      // broadcasting and returns an array.
+      const liftIndices: number[] = [];
+      for (let i = 0; i < evaluated.length; i += 1) {
+        const v = evaluated[i];
+        if (v && isScalarKind(kindAt(i)) && v.kind === "range" && v.rows * v.cols > 1) {
+          liftIndices.push(i);
+        }
+      }
+      if (liftIndices.length === 0) {
+        const values: unknown[] = [];
+        for (let i = 0; i < evaluated.length; i += 1) {
+          const converted = convertFromEval(ctx, evaluated[i] ?? EMPTY, kindAt(i));
+          if (isCellError(converted)) return converted;
+          values.push(converted);
+        }
+        for (let i = evaluated.length; i < kinds.length; i += 1) {
+          values.push(missingValue(kinds[i] ?? "any"));
+        }
+        return impl(ctx, ...values);
+      }
+      const shape = broadcastShape(liftIndices.map((i) => evaluated[i] ?? EMPTY));
+      const preconverted = new Map<number, unknown>();
+      for (let i = 0; i < evaluated.length; i += 1) {
+        if (liftIndices.includes(i)) continue;
+        const converted = convertFromEval(ctx, evaluated[i] ?? EMPTY, kindAt(i));
+        if (isCellError(converted)) return converted;
+        preconverted.set(i, converted);
+      }
+      const values: CellValue[] = [];
+      for (let r = 0; r < shape.rows; r += 1) {
+        for (let c = 0; c < shape.cols; c += 1) {
+          const args: unknown[] = [];
+          let elementError: CellValue | undefined;
+          for (let i = 0; i < evaluated.length; i += 1) {
+            if (liftIndices.includes(i)) {
+              const picked = broadcastPick(evaluated[i] ?? EMPTY, r, c);
+              const converted = convertScalar(picked, kindAt(i));
+              if (isCellError(converted)) {
+                elementError = converted;
+                break;
+              }
+              args.push(converted);
+            } else {
+              args.push(preconverted.get(i));
+            }
+          }
+          if (elementError) {
+            values.push(elementError);
+            continue;
+          }
+          for (let i = evaluated.length; i < kinds.length; i += 1) {
+            args.push(missingValue(kinds[i] ?? "any"));
+          }
+          values.push(impl(ctx, ...args));
+        }
+      }
+      return {
+        kind: "range",
+        rows: shape.rows,
+        cols: shape.cols,
+        values,
+        originRow: ctx.originRow,
+        originCol: ctx.originCol,
+        sheet: undefined,
+      } satisfies RangeValue;
+    },
+  };
+}
+
+function isScalarKind(kind: ArgKind): boolean {
+  return kind === "number" || kind === "string" || kind === "boolean" || kind === "value";
+}
+
+/** Convert one scalar element per its declared kind; errors stay values. */
+function convertScalar(v: CellValue, kind: ArgKind): unknown {
+  switch (kind) {
+    case "value":
+      return v;
+    case "number": {
+      const n = toNumber(v);
+      return n.kind === "number" ? n.value : n;
+    }
+    case "string": {
+      const t = toText(v);
+      return t.kind === "string" ? t.value : t;
+    }
+    case "boolean": {
+      const b = toBoolean(v);
+      return b.kind === "boolean" ? b.value : b;
+    }
+    case "any":
+    case "range":
+    case "numbers":
+      return v;
+  }
+}
+
+/**
+ * Define a function returning an array (dynamic-array functions).
+ * Arguments convert per declared kinds without lifting; the
+ * implementation returns a RangeValue or a scalar/error CellValue.
+ */
+export function defineArrayFunction<
+  S extends readonly ArgKind[],
+  V extends ArgKind | undefined = undefined,
+>(
+  spec: SpecBase<S> & {
+    readonly variadic?: V;
+    readonly impl: (
+      ctx: EvalContext,
+      ...args: V extends ArgKind ? [...ArgValues<S>, ...ArgValue<V>[]] : ArgValues<S>
+    ) => EvalValue;
+  },
+): FunctionDef {
+  const kinds = spec.args;
+  const minArgs = spec.minArgs ?? kinds.length;
+  const maxArgs = spec.variadic ? Number.POSITIVE_INFINITY : kinds.length;
+  return {
+    name: spec.name.toUpperCase(),
+    minArgs,
+    maxArgs,
+    volatile: spec.volatile ?? false,
+    invoke: (ctx, argNodes) => {
+      if (argNodes.length < minArgs || argNodes.length > maxArgs) return VALUE_ERR;
       const values: unknown[] = [];
       for (let i = 0; i < argNodes.length; i += 1) {
-        const kind = i < kinds.length ? kinds[i] : spec.variadic;
+        const kind = (i < kinds.length ? kinds[i] : spec.variadic) ?? "any";
         const node = argNodes[i] ?? { type: "missing" as const };
-        const converted = convertArg(ctx, node, kind ?? "any");
+        const converted = convertArg(ctx, node, kind);
         if (isCellError(converted)) return converted;
         values.push(converted);
       }
-      // Optional trailing args not supplied: pad with missing marker values.
       for (let i = argNodes.length; i < kinds.length; i += 1) {
         values.push(missingValue(kinds[i] ?? "any"));
       }
-      const impl = spec.impl as (ctx: EvalContext, ...args: unknown[]) => CellValue;
+      const impl = spec.impl as (ctx: EvalContext, ...args: unknown[]) => EvalValue;
       return impl(ctx, ...values);
     },
   };
@@ -153,7 +290,7 @@ export function defineLazyFunction(spec: {
   readonly minArgs: number;
   readonly maxArgs?: number;
   readonly volatile?: boolean;
-  readonly impl: (ctx: EvalContext, args: readonly Node[]) => CellValue;
+  readonly impl: (ctx: EvalContext, args: readonly Node[]) => EvalValue;
 }): FunctionDef {
   return {
     name: spec.name.toUpperCase(),
@@ -202,7 +339,10 @@ function missingValue(kind: ArgKind): unknown {
 
 function convertArg(ctx: EvalContext, node: Node, kind: ArgKind): unknown {
   if (node.type === "missing") return missingValue(kind);
-  const evaluated = ctx.evaluate(node);
+  return convertFromEval(ctx, ctx.evaluate(node), kind);
+}
+
+function convertFromEval(ctx: EvalContext, evaluated: EvalValue, kind: ArgKind): unknown {
   switch (kind) {
     case "any":
       return evaluated;
@@ -282,14 +422,14 @@ export class FunctionRegistry {
     return [...this.defs.keys()].sort();
   }
 
-  call(ctx: EvalContext, name: string, args: readonly Node[]): CellValue {
+  call(ctx: EvalContext, name: string, args: readonly Node[]): EvalValue {
     const def = this.get(name);
     if (!def) return NAME_ERR;
     return def.invoke(ctx, args);
   }
 
   /** Dispatch by interned function-name id (the parser fast path). */
-  callById(ctx: EvalContext, nameId: number, args: readonly Node[]): CellValue {
+  callById(ctx: EvalContext, nameId: number, args: readonly Node[]): EvalValue {
     const def = this.byId.get(nameId);
     if (!def) return NAME_ERR;
     return def.invoke(ctx, args);

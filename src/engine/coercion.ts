@@ -19,6 +19,7 @@ import {
   DIV0,
   EMPTY,
   err,
+  NA_ERR,
   NUM_ERR,
   num,
   str,
@@ -326,8 +327,35 @@ export function collectNumbers(args: readonly EvalValue[]): number[] | CellValue
   return out;
 }
 
-/** Collect values for COUNT/COUNTA style aggregation. */
-export function flattenValues(args: readonly EvalValue[]): CellValue[] {
+/**
+ * Broadcast shape for array operations: each axis takes the maximum
+ * length among range operands; a length-1 axis repeats. Positions past
+ * a shorter operand's extent yield #N/A via {@link broadcastPick}.
+ */
+export function broadcastShape(values: readonly EvalValue[]): { rows: number; cols: number } {
+  let rows = 1;
+  let cols = 1;
+  for (const v of values) {
+    if (v.kind === "range") {
+      rows = Math.max(rows, v.rows);
+      cols = Math.max(cols, v.cols);
+    }
+  }
+  return { rows, cols };
+}
+
+/** Element of a broadcast operand at (r, c); #N/A past its extent. */
+export function broadcastPick(v: EvalValue, r: number, c: number): CellValue {
+  if (v.kind !== "range") return v;
+  const rr = v.rows === 1 ? 0 : r;
+  const cc = v.cols === 1 ? 0 : c;
+  if (rr >= v.rows || cc >= v.cols) return NA_ERR;
+  return v.values[rr * v.cols + cc] ?? EMPTY;
+}
+
+/** Collect values for COUNT/COUNTA style aggregation. */ export function flattenValues(
+  args: readonly EvalValue[],
+): CellValue[] {
   const out: CellValue[] = [];
   for (const a of args) {
     if (a.kind === "range") out.push(...a.values);
