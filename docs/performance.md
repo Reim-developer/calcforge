@@ -22,21 +22,25 @@ These properties hold regardless of hardware:
   number of registered functions.
 - **Aggregation.** SUM, AVERAGE, COUNT, and similar aggregates run in
   time linear in the number of cells in the referenced range.
+- **Spilling.** Re-evaluating a spill anchor costs time linear in the
+  spill size; dependents of spilled cells re-evaluate only when the
+  anchor's result changes them.
 
 ## Workloads
 
 All workloads are Vitest bench files under `tests/bench/`:
 
-| File                              | Workload                                      | Measures                                                      |
-| --------------------------------- | --------------------------------------------- | ------------------------------------------------------------- |
-| `tests/bench/parser.bench.ts`     | parse long formula                            | Lexer + parser throughput on a ~200-character nested formula  |
-| `tests/bench/parser.bench.ts`     | parse function-call-heavy formula             | Call-node construction and name interning                     |
-| `tests/bench/parser.bench.ts`     | parse 100 small formulas                      | Per-formula fixed overhead                                    |
-| `tests/bench/parser.bench.ts`     | evaluate SUM+AVERAGE over 100 cells           | Range aggregation evaluation                                  |
-| `tests/bench/parser.bench.ts`     | evaluate call-heavy formula                   | Nested dispatch evaluation                                    |
-| `tests/bench/recalc.bench.ts`     | 1000-cell chain, one input change             | Incremental recalculation over a deep dependency chain        |
-| `tests/bench/recalc.bench.ts`     | wide range aggregate recalc                   | Recalculation of a SUM over 1000 cells after one input change |
-| `tests/bench/comparison.bench.ts` | calcforge vs fast-formula-parser vs formulajs | Same-session comparison on a shared formula                   |
+| File                              | Workload                                      | Measures                                                                  |
+| --------------------------------- | --------------------------------------------- | ------------------------------------------------------------------------- |
+| `tests/bench/parser.bench.ts`     | parse long formula                            | Lexer + parser throughput on a ~200-character nested formula              |
+| `tests/bench/parser.bench.ts`     | parse function-call-heavy formula             | Call-node construction and name interning                                 |
+| `tests/bench/parser.bench.ts`     | parse 100 small formulas                      | Per-formula fixed overhead                                                |
+| `tests/bench/parser.bench.ts`     | evaluate SUM+AVERAGE over 100 cells           | Range aggregation evaluation                                              |
+| `tests/bench/parser.bench.ts`     | evaluate call-heavy formula                   | Nested dispatch evaluation                                                |
+| `tests/bench/recalc.bench.ts`     | 1000-cell chain, one input change             | Incremental recalculation over a deep dependency chain                    |
+| `tests/bench/recalc.bench.ts`     | wide range aggregate recalc                   | Recalculation of a SUM over 1000 cells after one input change             |
+| `tests/bench/recalc.bench.ts`     | 500-cell spill recalc with spill reference    | Spill re-evaluation and spill-reference dependents after one input change |
+| `tests/bench/comparison.bench.ts` | calcforge vs fast-formula-parser vs formulajs | Same-session comparison on a shared formula                               |
 
 ## Running
 

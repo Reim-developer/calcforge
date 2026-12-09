@@ -44,6 +44,7 @@ export {
 } from "./engine/dates";
 export { Evaluator, type WorkbookReader } from "./engine/evaluator";
 export {
+  defineArrayFunction,
   defineFunction,
   defineLazyFunction,
   FunctionRegistry,
@@ -60,6 +61,7 @@ export { Interner, sharedInterner } from "./parser/interner";
 export {
   assertNever,
   bool,
+  CALC_ERR,
   CYCLE_ERR,
   DIV0,
   EMPTY,
@@ -72,6 +74,7 @@ export {
   NULL_ERR,
   rangeAt,
   REF_ERR,
+  SPILL_ERR,
   str,
   toCellValue,
   VALUE_ERR,

@@ -40,10 +40,11 @@ sheet.getNumber("A3"); // 30
 ```
 
 Formulas use Excel syntax: A1 and R1C1 references, ranges, sheet-qualified
-references, array constants, and the function library listed in
+references, array constants, dynamic arrays with spilling and the
+spill-range operator (`A1#`), and the function library listed in
 [docs/api.md](docs/api.md). Errors are values (`#DIV/0!`, `#VALUE!`,
-`#REF!`, `#NAME?`, `#NUM!`, `#N/A`, `#NULL!`, `#CYCLE!`), never thrown
-exceptions.
+`#REF!`, `#NAME?`, `#NUM!`, `#N/A`, `#NULL!`, `#CYCLE!`, `#SPILL!`,
+`#CALC!`), never thrown exceptions.
 
 ## API reference
 
