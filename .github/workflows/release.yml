@@ -3,6 +3,7 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -25,3 +26,31 @@ jobs:
       - run: npm run build
       - run: npm test
       - run: npm publish --provenance --access public
+
+  publish-github-packages:
+    name: Publish to GitHub Packages
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          registry-url: https://npm.pkg.github.com
+          scope: "@reim-developer"
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Publish scoped mirror
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          if npm view "@reim-developer/calcforge@$VERSION" version --registry https://npm.pkg.github.com >/dev/null 2>&1; then
+            echo "@reim-developer/calcforge@$VERSION already published"
+          else
+            npm pkg set name="@reim-developer/calcforge"
+            npm publish --registry https://npm.pkg.github.com
+          fi
