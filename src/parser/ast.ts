@@ -55,6 +55,10 @@ export type Node =
     }
   | { readonly type: "unary"; readonly op: UnaryOp; readonly operand: Node }
   | { readonly type: "binary"; readonly op: BinaryOp; readonly left: Node; readonly right: Node }
+  /** Intersection operator (space): the overlap of two references. */
+  | { readonly type: "intersect"; readonly left: Node; readonly right: Node }
+  /** Union operator (comma in parentheses): several reference areas. */
+  | { readonly type: "union"; readonly parts: readonly Node[] }
   | {
       readonly type: "call";
       /** Canonical (upper-case) function name. */
@@ -123,8 +127,12 @@ export function collectPrecedents(node: Node): Precedents {
         walk(n.operand);
         break;
       case "binary":
+      case "intersect":
         walk(n.left);
         walk(n.right);
+        break;
+      case "union":
+        for (const p of n.parts) walk(p);
         break;
       case "call":
         for (const a of n.args) walk(a);

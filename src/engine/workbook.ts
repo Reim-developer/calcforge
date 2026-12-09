@@ -1217,8 +1217,12 @@ export class Workbook implements WorkbookReader {
           walk(n.operand);
           break;
         case "binary":
+        case "intersect":
           walk(n.left);
           walk(n.right);
+          break;
+        case "union":
+          for (const p of n.parts) walk(p);
           break;
         case "array":
           for (const r of n.rows) for (const c of r) walk(c);

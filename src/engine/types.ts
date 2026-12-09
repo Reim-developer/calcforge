@@ -55,6 +55,14 @@ export const CYCLE_ERR: CellValue = err("#CYCLE!");
 export const SPILL_ERR: CellValue = err("#SPILL!");
 export const CALC_ERR: CellValue = err("#CALC!");
 
+/** One rectangular area of a multi-area (union) range. */
+export interface RangeArea {
+  readonly rows: number;
+  readonly cols: number;
+  /** Offset of the area's first value in the stacked values array. */
+  readonly offset: number;
+}
+
 /** A rectangular block of values produced by a range or array constant. */
 export interface RangeValue {
   readonly kind: "range";
@@ -66,6 +74,12 @@ export interface RangeValue {
   readonly originRow: number;
   readonly originCol: number;
   readonly sheet: string | undefined;
+  /**
+   * Areas of a multi-area union reference, stacked vertically in
+   * `values` (narrower areas padded with empty cells). Present only
+   * when the range came from a union of two or more areas.
+   */
+  readonly areas?: readonly RangeArea[];
 }
 
 export type EvalValue = CellValue | RangeValue;
@@ -82,8 +96,18 @@ export function makeRange(
   originRow: number,
   originCol: number,
   sheet?: string,
+  areas?: readonly RangeArea[],
 ): RangeValue {
-  return { kind: "range", rows, cols, values, originRow, originCol, sheet };
+  return {
+    kind: "range",
+    rows,
+    cols,
+    values,
+    originRow,
+    originCol,
+    sheet,
+    ...(areas ? { areas } : {}),
+  };
 }
 
 /** View a value as a range: ranges pass through, scalars become 1x1. */

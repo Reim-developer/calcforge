@@ -271,6 +271,8 @@ export function compareOp(op: string, a: CellValue, b: CellValue): CellValue {
 export function scalarize(v: EvalValue, originRow: number, originCol: number): CellValue {
   if (v.kind !== "range") return v;
   const r = v;
+  // A multi-area union has no single scalar value (Excel: #VALUE!).
+  if (r.areas && r.areas.length > 1) return VALUE_ERR;
   if (r.rows === 1 && r.cols === 1) return r.values[0] ?? EMPTY;
   const localRow = originRow - r.originRow;
   const localCol = originCol - r.originCol;

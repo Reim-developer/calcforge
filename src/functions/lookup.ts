@@ -8,8 +8,11 @@ import {
   broadcastShape,
   compareValues,
   scalarize,
+  toBoolean,
   toNumber,
+  toText,
 } from "@/engine/coercion";
+import { computeOffsetRect, parseIndirectText } from "@/engine/evaluator";
 import {
   asRange,
   EMPTY,
@@ -23,6 +26,7 @@ import {
   type EvalValue,
   type RangeValue,
 } from "@/engine/types";
+import { collectPrecedents } from "@/parser/ast";
 import { compileCriteria } from "./criteria";
 import { defineFunction, defineLazyFunction, type FunctionDef } from "./registry";
 
@@ -379,9 +383,50 @@ export const lookupFunctions: FunctionDef[] = [
     },
   }),
   defineLazyFunction({
+    name: "INDIRECT",
+    minArgs: 1,
+    maxArgs: 2,
+    volatile: true,
+    impl: (ctx, args) => {
+      const [textNode, a1Node] = args;
+      if (!textNode) return VALUE_ERR;
+      const textValue = scalarize(ctx.evaluate(textNode), ctx.originRow, ctx.originCol);
+      if (textValue.kind === "error") return textValue;
+      const coerced = toText(textValue);
+      if (coerced.kind !== "string") return VALUE_ERR;
+      let a1 = true;
+      if (a1Node) {
+        const flag = toBoolean(scalarize(ctx.evaluate(a1Node), ctx.originRow, ctx.originCol));
+        if (flag.kind !== "boolean") return flag;
+        a1 = flag.value;
+      }
+      const target = parseIndirectText(coerced.value, a1, ctx.originRow, ctx.originCol);
+      if (!target) return REF_ERR;
+      // The resolved target becomes a real dependency until the next
+      // evaluation re-resolves the text.
+      ctx.noteDynamicPrecedents?.(collectPrecedents(target));
+      if (target.type === "name") {
+        const named = ctx.evaluate(target);
+        if (named.kind !== "error" || named.code !== "#NAME?") return named;
+        // A table name denotes its data body.
+        const tableRef = {
+          type: "structuredref" as const,
+          table: target.name,
+          specifiers: [],
+          columnFrom: undefined,
+          columnTo: undefined,
+        };
+        const tableValue = ctx.evaluate(tableRef);
+        return tableValue.kind === "error" ? REF_ERR : tableValue;
+      }
+      return ctx.evaluate(target);
+    },
+  }),
+  defineLazyFunction({
     name: "OFFSET",
     minArgs: 3,
     maxArgs: 5,
+    volatile: true,
     impl: (ctx, args) => {
       const [baseNode, rowsNode, colsNode, heightNode, widthNode] = args;
       if (!baseNode || !rowsNode || !colsNode) return VALUE_ERR;
@@ -389,7 +434,9 @@ export const lookupFunctions: FunctionDef[] = [
       if (!base) return REF_ERR;
       const numArg = (node: typeof rowsNode): number | CellValue => {
         const v = scalarize(ctx.evaluate(node), ctx.originRow, ctx.originCol);
-        return v.kind === "number" ? Math.trunc(v.value) : v.kind === "error" ? v : VALUE_ERR;
+        if (v.kind === "error") return v;
+        const n = toNumber(v);
+        return n.kind === "number" ? Math.trunc(n.value) : n;
       };
       const dr = numArg(rowsNode);
       if (typeof dr !== "number") return dr;
@@ -399,17 +446,25 @@ export const lookupFunctions: FunctionDef[] = [
       if (typeof height !== "number") return height;
       const width = widthNode ? numArg(widthNode) : base.endCol - base.startCol + 1;
       if (typeof width !== "number") return width;
-      const startRow = base.startRow + dr;
-      const startCol = base.startCol + dc;
-      if (startRow < 1 || startCol < 1 || height < 1 || width < 1) return REF_ERR;
-      const block = ctx.readRange(
-        base.sheet,
-        startRow,
-        startCol,
-        startRow + height - 1,
-        startCol + width - 1,
-      );
-      return scalarize(block, ctx.originRow, ctx.originCol);
+      const rect = computeOffsetRect(base, dr, dc, height, width);
+      if (!rect) return REF_ERR;
+      ctx.noteDynamicPrecedents?.({
+        cells: [],
+        ranges: [
+          {
+            sheet: rect.sheet,
+            startRow: rect.startRow as never,
+            startCol: rect.startCol as never,
+            endRow: rect.endRow as never,
+            endCol: rect.endCol as never,
+          },
+        ],
+        ranges3d: [],
+        spillRefs: [],
+        names: [],
+        tables: [],
+      });
+      return ctx.readRange(rect.sheet, rect.startRow, rect.startCol, rect.endRow, rect.endCol);
     },
   }),
   defineFunction({
