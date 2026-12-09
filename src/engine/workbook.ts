@@ -345,7 +345,18 @@ export class Workbook implements WorkbookReader {
     const key = cellKey(sheet, r, c);
     for (const frame of this.readFrames) frame.add(key);
     let rec = this.sheets.get(sheet)?.get(key);
-    const owner = this.spillOwnerOf(sheet, r, c, rec);
+    let owner = this.spillOwnerOf(sheet, r, c, rec);
+    if (
+      !owner &&
+      (!rec || (rec.ast === undefined && !rec.parseError && rec.literal.kind === "empty"))
+    ) {
+      // The cell may be covered by a spill whose anchor has not been
+      // evaluated yet (or whose spill grew past its last attempt):
+      // evaluate dirty anchors above-left, then look again.
+      this.evaluatePotentialAnchors(sheet, r, c);
+      rec = this.sheets.get(sheet)?.get(key);
+      owner = this.spillOwnerOf(sheet, r, c, rec);
+    }
     if (owner && owner !== rec) {
       // Ensure the anchor's spill state is current, then project.
       this.getCellValue(owner.sheet, owner.row, owner.col);
@@ -417,6 +428,26 @@ export class Workbook implements WorkbookReader {
       c >= owner.col &&
       c < owner.col + attempt.cols
     );
+  }
+
+  /** Evaluate dirty formula cells that could spill over (r, c). */
+  private evaluatePotentialAnchors(sheet: string, r: number, c: number): void {
+    const sheetMap = this.sheets.get(sheet);
+    if (!sheetMap) return;
+    const anchors: CellRecord[] = [];
+    for (const rec of sheetMap.values()) {
+      if (rec.ast === undefined || (!rec.dirty && !rec.volatile)) continue;
+      if (rec.row > r || rec.col > c) continue;
+      if (rec.row === r && rec.col === c) continue;
+      if (this.evaluating.has(cellKey(rec.sheet, rec.row, rec.col))) continue;
+      anchors.push(rec);
+    }
+    anchors.sort((a, b) => a.row - b.row || a.col - b.col);
+    for (const anchor of anchors) {
+      if (anchor.dirty || anchor.volatile) {
+        this.getCellValue(anchor.sheet, anchor.row, anchor.col);
+      }
+    }
   }
 
   /** Clear an anchor's spill, returning covered cells to their own state. */

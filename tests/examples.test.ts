@@ -11,6 +11,7 @@
 import { describe, expect, it } from "vitest";
 import { run as basic } from "../examples/basic";
 import { run as dates } from "../examples/dates";
+import { run as dynamicArrays } from "../examples/dynamic-arrays";
 import { run as errorsAndCycles } from "../examples/errors-and-cycles";
 import { run as lookup } from "../examples/lookup-and-custom-functions";
 import { run as statistics } from "../examples/statistics";
@@ -45,5 +46,15 @@ describe("examples", () => {
   });
   it("xlsx", () => {
     expect(xlsx()).toContain("Formula cells checked: 40, mismatches: 0");
+  });
+  it("dynamic-arrays", () => {
+    expect(dynamicArrays()).toEqual([
+      "Top product: Widget",
+      "Runner-up: Gizmo",
+      "Units in spill: 200",
+      "After Gadget sells 200: 400",
+      "Blocked spill: #SPILL!",
+      "Recovered: Gadget",
+    ]);
   });
 });

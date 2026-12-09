@@ -20,6 +20,12 @@ export interface XlsxCell {
   readonly address: string;
   readonly formula: string | undefined;
   readonly cached: CellValue;
+  /**
+   * For array formulas (`<f t="array" ref="...">`), the covered range
+   * (for example "D1:D4"). Cells inside the range other than the
+   * anchor hold spill results, not independent values.
+   */
+  readonly arrayRef: string | undefined;
 }
 
 export interface XlsxWorkbookData {
@@ -55,6 +61,8 @@ function errorFromText(text: string): CellValue {
     "#NUM!": "#NUM!",
     "#N/A": "#N/A",
     "#NULL!": "#NULL!",
+    "#SPILL!": "#SPILL!",
+    "#CALC!": "#CALC!",
     "Err:522": "#CYCLE!",
   };
   const code = known[text.trim()];
@@ -140,8 +148,10 @@ export function readXlsx(data: Uint8Array): XlsxWorkbookData {
       const address = attr(tag, "r");
       if (!address) continue;
       const type = attr(tag, "t");
-      const formulaMatch = /<f[^>]*>([\s\S]*?)<\/f>/.exec(inner);
-      const formula = formulaMatch ? decodeXml(formulaMatch[1] ?? "") : undefined;
+      const formulaMatch = /<f([^>]*)>([\s\S]*?)<\/f>/.exec(inner);
+      const formula = formulaMatch ? decodeXml(formulaMatch[2] ?? "") : undefined;
+      const fTag = formulaMatch?.[1] ?? "";
+      const arrayRef = attr(fTag, "t") === "array" ? attr(fTag, "ref") : undefined;
       const valueMatch = /<v>([\s\S]*?)<\/v>/.exec(inner);
       const rawValue = valueMatch ? decodeXml(valueMatch[1] ?? "") : undefined;
       let cached: CellValue = EMPTY;
@@ -172,7 +182,7 @@ export function readXlsx(data: Uint8Array): XlsxWorkbookData {
           }
         }
       }
-      cells.push({ sheet: info.name, address, formula, cached });
+      cells.push({ sheet: info.name, address, formula, cached, arrayRef });
     }
   }
 
@@ -192,12 +202,61 @@ export function workbookFromXlsx(data: Uint8Array, options: WorkbookOptions = {}
   const parsed = readXlsx(data);
   const wb = new Workbook(options);
   for (const name of parsed.sheets) wb.addSheet(name);
+  // Cells covered by an array formula's range hold spill results; the
+  // anchor formula recreates them, so they are not set as literals
+  // (a literal there would obstruct the spill).
+  const covered = coveredByArrayRefs(parsed.cells);
   for (const cell of parsed.cells) {
     if (cell.formula !== undefined && cell.formula !== "") {
       wb.setFormula(cell.sheet, cell.address, cell.formula);
-    } else if (cell.cached.kind !== "empty") {
+    } else if (cell.cached.kind !== "empty" && !covered.has(`${cell.sheet}!${cell.address}`)) {
       wb.setCell(cell.sheet, cell.address, cell.cached);
     }
   }
   return wb;
+}
+
+/** Addresses covered by array-formula ranges, excluding anchors. */
+function coveredByArrayRefs(cells: readonly XlsxCell[]): Set<string> {
+  const covered = new Set<string>();
+  for (const cell of cells) {
+    if (!cell.arrayRef) continue;
+    const range = parseRefRange(cell.arrayRef);
+    if (!range) continue;
+    for (let r = range.r1; r <= range.r2; r += 1) {
+      for (let c = range.c1; c <= range.c2; c += 1) {
+        const address = `${columnName(c)}${r}`;
+        if (address !== cell.address) covered.add(`${cell.sheet}!${address}`);
+      }
+    }
+  }
+  return covered;
+}
+
+function parseRefRange(
+  ref: string,
+): { r1: number; c1: number; r2: number; c2: number } | undefined {
+  const m = /^\$?([A-Z]+)\$?(\d+)(?::\$?([A-Z]+)\$?(\d+))?$/.exec(ref);
+  if (!m) return undefined;
+  const col = (letters: string): number => {
+    let n = 0;
+    for (const ch of letters) n = n * 26 + (ch.charCodeAt(0) - 64);
+    return n;
+  };
+  const c1 = col(m[1] ?? "A");
+  const r1 = Number.parseInt(m[2] ?? "1", 10);
+  const c2 = m[3] ? col(m[3]) : c1;
+  const r2 = m[4] ? Number.parseInt(m[4], 10) : r1;
+  return { r1: Math.min(r1, r2), c1: Math.min(c1, c2), r2: Math.max(r1, r2), c2: Math.max(c1, c2) };
+}
+
+function columnName(col: number): string {
+  let name = "";
+  let n = col;
+  while (n > 0) {
+    const rem = (n - 1) % 26;
+    name = String.fromCharCode(65 + rem) + name;
+    n = Math.floor((n - 1) / 26);
+  }
+  return name;
 }

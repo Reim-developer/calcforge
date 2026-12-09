@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 
 from openpyxl import Workbook
+from openpyxl.worksheet.formula import ArrayFormula
 
 ROOT = Path(__file__).resolve().parent.parent
 CORPUS_DIR = ROOT / "tests" / "corpus"
@@ -182,6 +183,37 @@ WORKBOOKS: dict[str, dict[str, dict[str, object]]] = {
             "B11": "=INDEX({10,20,30},2)",
         }
     },
+    # Dynamic arrays. LibreOffice 24.2 evaluates legacy array formulas
+    # (written here as ("array", ref, formula)) but does not implement
+    # the Excel dynamic-array functions (FILTER/SORT/UNIQUE/...), the
+    # spill-range operator, or spill obstruction; those behaviors are
+    # covered by spec-derived cases in tests/differential.test.ts.
+    "dynamic": {
+        "Sheet1": {
+            "A1": 3, "A2": 1, "A3": 2, "A4": 1,
+            "B1": "x", "B2": "y", "B3": "z", "B4": "w",
+            "E1": 10,
+            "D1": ("array", "D1:D4", "=A1:A4*10"),
+            "F1": ("array", "F1:F4", "=A1:A4+A1:A4"),
+            "H1": ("array", "H1:H4", "=A1:A3+A1:A4"),
+            "J1": ("array", "J1:J4", "=IF(A1:A4>1,1,0)"),
+            "L1": ("array", "L1:L4", "=IFERROR(10/(A1:A4-1),-1)"),
+            "D6": ("array", "D6:E7", "=TRANSPOSE(A1:B2)"),
+            "G6": ("array", "G6:H7", "={1,2;3,4}"),
+            "J6": ("array", "J6:J9", "=INDEX(A1:B4,0,1)"),
+            "L6": ("array", "L6:M6", "=INDEX(A1:B4,2,0)"),
+            "D9": ("array", "D9:D12", "=ABS(A1:A4-2)"),
+            "F9": ("array", "F9:G9", '=A1:B1&"!"'),
+            "H9": ("array", "H9:H12", "=A1:A4>1"),
+            "D16": ("array", "D16", "=SUM(A1:A4*2)"),
+            "L9": ("array", "L9:L12", "=A1:A4+E1"),
+            "D14": "=SUM(A1:A4*2)",
+            "F14": "=A1:A4*10",
+            "H14": "=SUMPRODUCT(A1:A4,A1:A4)",
+            "J14": "=INDEX(A1:B4,0,2)",
+            "L14": "=SUM(D1:D4)",
+        }
+    },
 }
 
 
@@ -213,9 +245,13 @@ def write_raw(name: str, sheets: dict[str, dict[str, object]]) -> Path:
         else:
             ws = wb.create_sheet(sheet_name)
         for address, value in cells.items():
-            if isinstance(value, str) and value.startswith("="):
-                value = xlfn(value)
-            ws[address] = value
+            if isinstance(value, tuple) and value[0] == "array":
+                _, ref, formula = value
+                ws[address] = ArrayFormula(ref, xlfn(formula))
+            elif isinstance(value, str) and value.startswith("="):
+                ws[address] = xlfn(value)
+            else:
+                ws[address] = value
     RAW_DIR.mkdir(parents=True, exist_ok=True)
     path = RAW_DIR / f"{name}.xlsx"
     wb.save(path)

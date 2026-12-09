@@ -16,7 +16,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { readXlsx, Workbook, type CellValue } from "calcforge";
+import { readXlsx, workbookFromXlsx, Workbook, type CellValue } from "calcforge";
 
 const CORPUS_DIR = join(__dirname, "corpus");
 
@@ -108,6 +108,38 @@ const KNOWN_DIVERGENCES: Record<string, Divergence> = {
       "oracle: LibreOffice does not spill array constants; Excel spills and B10 obstructs",
     expected: "#SPILL!",
   },
+  // LibreOffice exports boolean array-formula results as 1/0 numbers;
+  // Excel keeps them boolean.
+  "dynamic:Sheet1!H9": {
+    classification: "oracle: LibreOffice exports boolean array results as 1/0",
+    expected: "TRUE",
+  },
+  "dynamic:Sheet1!H10": {
+    classification: "oracle: LibreOffice exports boolean array results as 1/0",
+    expected: "FALSE",
+  },
+  "dynamic:Sheet1!H11": {
+    classification: "oracle: LibreOffice exports boolean array results as 1/0",
+    expected: "TRUE",
+  },
+  "dynamic:Sheet1!H12": {
+    classification: "oracle: LibreOffice exports boolean array results as 1/0",
+    expected: "FALSE",
+  },
+  // LibreOffice evaluates array expressions only in array-entered
+  // formulas; Excel dynamic arrays evaluate them anywhere.
+  "dynamic:Sheet1!D14": {
+    classification: "oracle: LibreOffice needs CSE for SUM(A1:A4*2); Excel evaluates the array",
+    expected: "14",
+  },
+  "dynamic:Sheet1!F14": {
+    classification: "oracle: LibreOffice needs CSE for A1:A4*10; Excel spills the array",
+    expected: "30",
+  },
+  "dynamic:Sheet1!J14": {
+    classification: "oracle: LibreOffice needs CSE for INDEX(...,0,2); Excel spills the column",
+    expected: '"x"',
+  },
 };
 
 function valuesMatch(actual: CellValue, expected: CellValue): boolean {
@@ -161,33 +193,322 @@ describe("differential corpus (LibreOffice oracle)", () => {
     it(`${file}: all formula cells match cached values`, () => {
       const data = new Uint8Array(readFileSync(join(CORPUS_DIR, file)));
       const parsed = readXlsx(data);
-      const wb = new Workbook();
-      for (const name of parsed.sheets) wb.addSheet(name);
-      for (const cell of parsed.cells) {
-        if (cell.formula !== undefined && cell.formula !== "") {
-          wb.setFormula(cell.sheet, cell.address, cell.formula);
-        } else if (cell.cached.kind !== "empty") {
-          wb.setCell(cell.sheet, cell.address, cell.cached);
-        }
-      }
+      const wb = workbookFromXlsx(data);
       wb.recalculate();
+      const covered = coveredCells(parsed.cells);
       const failures: string[] = [];
       let checked = 0;
-      for (const cell of parsed.cells) {
-        if (cell.formula === undefined || cell.formula === "") continue;
+      const check = (sheet: string, address: string, cached: CellValue, label: string): void => {
         checked += 1;
-        const actual = wb.getValue(cell.sheet, cell.address);
-        if (!valuesMatch(actual, cell.cached)) {
-          const key = `${file.replace(/\.xlsx$/, "")}:${cell.sheet}!${cell.address}`;
+        const actual = wb.getValue(sheet, address);
+        if (!valuesMatch(actual, cached)) {
+          const key = `${file.replace(/\.xlsx$/, "")}:${sheet}!${address}`;
           const known = KNOWN_DIVERGENCES[key];
-          if (known?.expected === describeValue(actual)) continue;
+          if (known?.expected === describeValue(actual)) return;
           failures.push(
-            `${key} =${cell.formula} -> calcforge ${describeValue(actual)} vs LibreOffice ${describeValue(cell.cached)}`,
+            `${key} ${label} -> calcforge ${describeValue(actual)} vs LibreOffice ${describeValue(cached)}`,
           );
+        }
+      };
+      for (const cell of parsed.cells) {
+        if (cell.formula !== undefined && cell.formula !== "") {
+          check(cell.sheet, cell.address, cell.cached, `=${cell.formula}`);
+        } else if (covered.has(`${cell.sheet}!${cell.address}`)) {
+          // Spill output of an array formula: the anchor's spill must
+          // reproduce the cached value at this address.
+          check(cell.sheet, cell.address, cell.cached, "(spill output)");
         }
       }
       expect(checked).toBeGreaterThan(0);
       expect(failures).toEqual([]);
     });
   }
+});
+
+/** Addresses covered by array-formula ranges, excluding anchors. */
+function coveredCells(
+  cells: readonly { sheet: string; address: string; arrayRef: string | undefined }[],
+): Set<string> {
+  const covered = new Set<string>();
+  for (const cell of cells) {
+    if (!cell.arrayRef) continue;
+    const m = /^\$?([A-Z]+)\$?(\d+)(?::\$?([A-Z]+)\$?(\d+))?$/.exec(cell.arrayRef);
+    if (!m) continue;
+    const col = (letters: string): number => {
+      let n = 0;
+      for (const ch of letters) n = n * 26 + (ch.charCodeAt(0) - 64);
+      return n;
+    };
+    const c1 = col(m[1] ?? "A");
+    const r1 = Number.parseInt(m[2] ?? "1", 10);
+    const c2 = m[3] ? col(m[3]) : c1;
+    const r2 = m[4] ? Number.parseInt(m[4], 10) : r1;
+    for (let r = Math.min(r1, r2); r <= Math.max(r1, r2); r += 1) {
+      for (let c = Math.min(c1, c2); c <= Math.max(c1, c2); c += 1) {
+        let name = "";
+        let n = c;
+        while (n > 0) {
+          name = String.fromCharCode(65 + ((n - 1) % 26)) + name;
+          n = Math.floor((n - 1) / 26);
+        }
+        const address = `${name}${r}`;
+        if (address !== cell.address) covered.add(`${cell.sheet}!${address}`);
+      }
+    }
+  }
+  return covered;
+}
+
+/**
+ * Spec-derived dynamic-array cases. LibreOffice 24.2 does not implement
+ * the Excel dynamic-array functions (FILTER, SORT, SORTBY, UNIQUE,
+ * SEQUENCE, RANDARRAY, TAKE, DROP, HSTACK, VSTACK), the spill-range
+ * operator, spill obstruction (#SPILL!), or dynamic spill resizing, so
+ * these cases assert documented Excel behavior directly (Microsoft
+ * Excel dynamic-array documentation; ECMA-376 array semantics).
+ */
+describe("spec-derived dynamic-array cases (Excel semantics)", () => {
+  function base(): Workbook {
+    const wb = new Workbook();
+    const s = wb.sheet("Sheet1");
+    s.setCell("A1", 3);
+    s.setCell("A2", 1);
+    s.setCell("A3", 2);
+    s.setCell("A4", 1);
+    s.setCell("B1", "x");
+    s.setCell("B2", "y");
+    s.setCell("B3", "z");
+    s.setCell("B4", "w");
+    return wb;
+  }
+
+  function grid(wb: Workbook, anchor: string, rows: number, cols: number): string[][] {
+    const m = /^([A-Z]+)(\d+)$/.exec(anchor);
+    if (!m) throw new Error(`bad anchor ${anchor}`);
+    let c0 = 0;
+    for (const ch of m[1] ?? "A") c0 = c0 * 26 + (ch.charCodeAt(0) - 64);
+    const r0 = Number.parseInt(m[2] ?? "1", 10);
+    const out: string[][] = [];
+    for (let r = 0; r < rows; r += 1) {
+      const row: string[] = [];
+      for (let c = 0; c < cols; c += 1) {
+        let name = "";
+        let n = c0 + c;
+        while (n > 0) {
+          name = String.fromCharCode(65 + ((n - 1) % 26)) + name;
+          n = Math.floor((n - 1) / 26);
+        }
+        row.push(describeValue(wb.getValue("Sheet1", `${name}${r0 + r}`)));
+      }
+      out.push(row);
+    }
+    return out;
+  }
+
+  it("FILTER keeps rows whose include element is TRUE", () => {
+    const wb = base();
+    wb.setFormula("Sheet1", "D1", "FILTER(B1:B4,A1:A4>1)");
+    expect(grid(wb, "D1", 2, 1)).toEqual([['"x"'], ['"z"']]);
+    expect(describeValue(wb.getValue("Sheet1", "D3"))).toBe("(empty)");
+  });
+
+  it("FILTER with no match is #CALC! unless if_empty is given", () => {
+    const wb = base();
+    wb.setFormula("Sheet1", "D1", "FILTER(B1:B4,A1:A4>99)");
+    expect(describeValue(wb.getValue("Sheet1", "D1"))).toBe("#CALC!");
+    wb.setFormula("Sheet1", "D3", 'FILTER(B1:B4,A1:A4>99,"none")');
+    expect(describeValue(wb.getValue("Sheet1", "D3"))).toBe('"none"');
+  });
+
+  it("FILTER filters columns with a horizontal include", () => {
+    const wb = base();
+    wb.setFormula("Sheet1", "D1", "FILTER(A1:B2,A1:B1>2)");
+    expect(grid(wb, "D1", 2, 1)).toEqual([["3"], ["1"]]);
+  });
+
+  it("FILTER dimension mismatch is #VALUE!", () => {
+    const wb = base();
+    wb.setFormula("Sheet1", "D1", "FILTER(B1:B4,A1:A3>1)");
+    expect(describeValue(wb.getValue("Sheet1", "D1"))).toBe("#VALUE!");
+  });
+
+  it("SORT orders ascending and descending, blanks last", () => {
+    const wb = base();
+    wb.setFormula("Sheet1", "D1", "SORT(A1:A4)");
+    expect(grid(wb, "D1", 4, 1)).toEqual([["1"], ["1"], ["2"], ["3"]]);
+    wb.setFormula("Sheet1", "F1", "SORT(A1:A4,1,-1)");
+    expect(grid(wb, "F1", 4, 1)).toEqual([["3"], ["2"], ["1"], ["1"]]);
+    wb.setCell("Sheet1", "A2", null);
+    expect(grid(wb, "D1", 4, 1)).toEqual([["1"], ["2"], ["3"], ["0"]]);
+    expect(grid(wb, "F1", 4, 1)).toEqual([["3"], ["2"], ["1"], ["0"]]);
+  });
+
+  it("SORT orders text case-insensitively after numbers", () => {
+    const wb = base();
+    wb.setFormula("Sheet1", "D1", "SORT(B1:B4)");
+    expect(grid(wb, "D1", 4, 1)).toEqual([['"w"'], ['"x"'], ['"y"'], ['"z"']]);
+  });
+
+  it("SORT supports multiple keys", () => {
+    const wb = base();
+    wb.setFormula("Sheet1", "D1", "SORT(A1:B4,{2,1},{1,-1})");
+    expect(grid(wb, "D1", 4, 2)).toEqual([
+      ["1", '"w"'],
+      ["3", '"x"'],
+      ["1", '"y"'],
+      ["2", '"z"'],
+    ]);
+  });
+
+  it("SORTBY sorts by a key array", () => {
+    const wb = base();
+    wb.setFormula("Sheet1", "D1", "SORTBY(B1:B4,A1:A4)");
+    expect(grid(wb, "D1", 4, 1)).toEqual([['"y"'], ['"w"'], ['"z"'], ['"x"']]);
+    wb.setFormula("Sheet1", "F1", "SORTBY(B1:B4,A1:A4,-1)");
+    expect(grid(wb, "F1", 4, 1)).toEqual([['"x"'], ['"z"'], ['"y"'], ['"w"']]);
+  });
+
+  it("UNIQUE keeps first occurrences; exactly_once keeps singletons", () => {
+    const wb = base();
+    wb.setFormula("Sheet1", "D1", "UNIQUE(A1:A4)");
+    expect(grid(wb, "D1", 3, 1)).toEqual([["3"], ["1"], ["2"]]);
+    wb.setFormula("Sheet1", "F1", "UNIQUE(A1:A4,FALSE,TRUE)");
+    expect(grid(wb, "F1", 2, 1)).toEqual([["3"], ["2"]]);
+    wb.setFormula("Sheet1", "H1", "UNIQUE({5;5},FALSE,TRUE)");
+    expect(describeValue(wb.getValue("Sheet1", "H1"))).toBe("#CALC!");
+  });
+
+  it("SEQUENCE generates arithmetic progressions", () => {
+    const wb = base();
+    wb.setFormula("Sheet1", "D1", "SEQUENCE(3)");
+    expect(grid(wb, "D1", 3, 1)).toEqual([["1"], ["2"], ["3"]]);
+    wb.setFormula("Sheet1", "F1", "SEQUENCE(2,2,10,5)");
+    expect(grid(wb, "F1", 2, 2)).toEqual([
+      ["10", "15"],
+      ["20", "25"],
+    ]);
+    wb.setFormula("Sheet1", "D5", "SEQUENCE(0)");
+    expect(describeValue(wb.getValue("Sheet1", "D5"))).toBe("#VALUE!");
+  });
+
+  it("RANDARRAY respects bounds and integer mode", () => {
+    const wb = base();
+    wb.setFormula("Sheet1", "D1", "RANDARRAY(3,2,5,9,TRUE)");
+    for (let r = 1; r <= 3; r += 1) {
+      for (const col of ["D", "E"]) {
+        const v = wb.getValue("Sheet1", `${col}${r}`);
+        expect(v.kind).toBe("number");
+        if (v.kind === "number") {
+          expect(Number.isInteger(v.value)).toBe(true);
+          expect(v.value).toBeGreaterThanOrEqual(5);
+          expect(v.value).toBeLessThanOrEqual(9);
+        }
+      }
+    }
+    wb.setFormula("Sheet1", "D5", "RANDARRAY(1,1,9,5)");
+    expect(describeValue(wb.getValue("Sheet1", "D5"))).toBe("#VALUE!");
+  });
+
+  it("TAKE and DROP slice from either end", () => {
+    const wb = base();
+    wb.setFormula("Sheet1", "D1", "TAKE(A1:A4,2)");
+    expect(grid(wb, "D1", 2, 1)).toEqual([["3"], ["1"]]);
+    wb.setFormula("Sheet1", "F1", "TAKE(A1:A4,-2)");
+    expect(grid(wb, "F1", 2, 1)).toEqual([["2"], ["1"]]);
+    wb.setFormula("Sheet1", "H1", "TAKE(A1:A4,99)");
+    expect(grid(wb, "H1", 4, 1)).toEqual([["3"], ["1"], ["2"], ["1"]]);
+    wb.setFormula("Sheet1", "D6", "TAKE(A1:A4,0)");
+    expect(describeValue(wb.getValue("Sheet1", "D6"))).toBe("#CALC!");
+    wb.setFormula("Sheet1", "F6", "DROP(A1:A4,1)");
+    expect(grid(wb, "F6", 3, 1)).toEqual([["1"], ["2"], ["1"]]);
+    wb.setFormula("Sheet1", "H6", "DROP(A1:A4,-1)");
+    expect(grid(wb, "H6", 3, 1)).toEqual([["3"], ["1"], ["2"]]);
+    wb.setFormula("Sheet1", "D11", "DROP(A1:A4,4)");
+    expect(describeValue(wb.getValue("Sheet1", "D11"))).toBe("#CALC!");
+  });
+
+  it("HSTACK and VSTACK pad with #N/A", () => {
+    const wb = base();
+    wb.setFormula("Sheet1", "D1", "HSTACK(A1:A2,B1:B4)");
+    expect(grid(wb, "D1", 4, 2)).toEqual([
+      ["3", '"x"'],
+      ["1", '"y"'],
+      ["#N/A", '"z"'],
+      ["#N/A", '"w"'],
+    ]);
+    wb.setFormula("Sheet1", "G1", "VSTACK(A1:B1,A2)");
+    expect(grid(wb, "G1", 2, 2)).toEqual([
+      ["3", '"x"'],
+      ["1", "#N/A"],
+    ]);
+  });
+
+  it("spill reference reads the whole spill range and tracks resizes", () => {
+    const wb = base();
+    wb.setFormula("Sheet1", "D1", "FILTER(A1:A4,A1:A4>1)");
+    wb.setFormula("Sheet1", "F1", "SUM(D1#)");
+    expect(describeValue(wb.getValue("Sheet1", "F1"))).toBe("5");
+    wb.setFormula("Sheet1", "F2", "INDEX(D1#,2)");
+    expect(describeValue(wb.getValue("Sheet1", "F2"))).toBe("2");
+    wb.setCell("Sheet1", "A2", 10);
+    expect(describeValue(wb.getValue("Sheet1", "F1"))).toBe("15");
+    expect(grid(wb, "D1", 3, 1)).toEqual([["3"], ["10"], ["2"]]);
+  });
+
+  it("spill reference on a non-spilling cell is #REF!", () => {
+    const wb = base();
+    wb.setFormula("Sheet1", "D1", "SUM(A1#)");
+    expect(describeValue(wb.getValue("Sheet1", "D1"))).toBe("#REF!");
+  });
+
+  it("obstruction yields #SPILL! and clearing recovers", () => {
+    const wb = base();
+    wb.setFormula("Sheet1", "D1", "SORT(A1:A4)");
+    wb.setFormula("Sheet1", "F1", "SUM(D1#)");
+    wb.setCell("Sheet1", "D3", 99);
+    expect(describeValue(wb.getValue("Sheet1", "D1"))).toBe("#SPILL!");
+    expect(describeValue(wb.getValue("Sheet1", "F1"))).toBe("#SPILL!");
+    wb.setCell("Sheet1", "D3", null);
+    expect(grid(wb, "D1", 4, 1)).toEqual([["1"], ["1"], ["2"], ["3"]]);
+    expect(describeValue(wb.getValue("Sheet1", "F1"))).toBe("7");
+  });
+
+  it("broadcasting pads mismatched dimensions with #N/A", () => {
+    const wb = base();
+    wb.setFormula("Sheet1", "D1", "A1:A3+A1:A4");
+    expect(grid(wb, "D1", 4, 1)).toEqual([["6"], ["2"], ["4"], ["#N/A"]]);
+    wb.setFormula("Sheet1", "F1", "A1:A2*{10,100}");
+    expect(grid(wb, "F1", 2, 2)).toEqual([
+      ["30", "300"],
+      ["10", "100"],
+    ]);
+  });
+
+  it("IF evaluates element-wise with text branches", () => {
+    const wb = base();
+    wb.setFormula("Sheet1", "D1", 'IF(A1:A4>1,"big","small")');
+    expect(grid(wb, "D1", 4, 1)).toEqual([['"big"'], ['"small"'], ['"big"'], ['"small"']]);
+  });
+
+  it("INDEX accepts array indices", () => {
+    const wb = base();
+    wb.setFormula("Sheet1", "D1", "INDEX(B1:B4,{1;3})");
+    expect(grid(wb, "D1", 2, 1)).toEqual([['"x"'], ['"z"']]);
+  });
+
+  it("a spill that depends on its own range is a cycle", () => {
+    const wb = base();
+    wb.setFormula("Sheet1", "D1", "SEQUENCE(2)+F1");
+    wb.setFormula("Sheet1", "F1", "D2");
+    expect(describeValue(wb.getValue("Sheet1", "D1"))).toBe("#CYCLE!");
+    expect(describeValue(wb.getValue("Sheet1", "D2"))).toBe("#CYCLE!");
+  });
+
+  it("array formulas spill from the anchor; aggregators consume arrays", () => {
+    const wb = base();
+    wb.setFormula("Sheet1", "D2", "A1:A4*10");
+    expect(grid(wb, "D2", 4, 1)).toEqual([["30"], ["10"], ["20"], ["10"]]);
+    wb.setFormula("Sheet1", "D7", "SUM(A1:A4*2)");
+    expect(describeValue(wb.getValue("Sheet1", "D7"))).toBe("14");
+  });
 });

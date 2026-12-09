@@ -30,4 +30,16 @@ describe("recalculation", () => {
     ws.setCell("A250", tick);
     wide.recalculate();
   });
+
+  const spill = new Workbook();
+  const ss = spill.sheet("Sheet1");
+  for (let r = 1; r <= 500; r += 1) ss.setCell(`A${r}`, (r * 37) % 500);
+  ss.setFormula("B1", "SORT(A1:A500)");
+  ss.setFormula("C1", "SUM(B1#)");
+  spill.recalculate();
+  bench("500-cell spill recalc with spill reference", () => {
+    tick += 1;
+    ss.setCell("A250", tick);
+    spill.recalculate();
+  });
 });
