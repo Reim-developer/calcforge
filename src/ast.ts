@@ -1,0 +1,60 @@
+import type { CellCoord, RangeCoord } from "./address.js";
+import type { CellValue } from "./types.js";
+
+export type BinaryOp =
+  | "+" | "-" | "*" | "/" | "^" | "&"
+  | "=" | "<>" | "<" | "<=" | ">" | ">=";
+
+export type Node =
+  | { readonly type: "literal"; readonly value: CellValue }
+  | { readonly type: "reference"; readonly sheet: string | undefined; readonly coord: CellCoord }
+  | { readonly type: "range"; readonly range: RangeCoord }
+  | { readonly type: "name"; readonly name: string }
+  | { readonly type: "unary"; readonly op: "-" | "+" | "%"; readonly operand: Node }
+  | { readonly type: "binary"; readonly op: BinaryOp; readonly left: Node; readonly right: Node }
+  | { readonly type: "call"; readonly name: string; readonly args: readonly Node[] }
+  | { readonly type: "array"; readonly rows: readonly (readonly Node[])[] }
+  | { readonly type: "missing" }
+  | { readonly type: "error"; readonly value: CellValue };
+
+export interface Precedents {
+  readonly cells: readonly { readonly sheet: string | undefined; readonly coord: CellCoord }[];
+  readonly ranges: readonly RangeCoord[];
+  readonly names: readonly string[];
+}
+
+export function collectPrecedents(node: Node): Precedents {
+  const cells: { sheet: string | undefined; coord: CellCoord }[] = [];
+  const ranges: RangeCoord[] = [];
+  const names: string[] = [];
+  const walk = (n: Node): void => {
+    switch (n.type) {
+      case "reference":
+        cells.push({ sheet: n.sheet, coord: n.coord });
+        break;
+      case "range":
+        ranges.push(n.range);
+        break;
+      case "name":
+        names.push(n.name);
+        break;
+      case "unary":
+        walk(n.operand);
+        break;
+      case "binary":
+        walk(n.left);
+        walk(n.right);
+        break;
+      case "call":
+        for (const a of n.args) walk(a);
+        break;
+      case "array":
+        for (const r of n.rows) for (const c of r) walk(c);
+        break;
+      default:
+        break;
+    }
+  };
+  walk(node);
+  return { cells, ranges, names };
+}
