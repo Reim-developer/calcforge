@@ -25,6 +25,15 @@ export type Node =
     }
   | { readonly type: "range"; readonly range: RangeCoord }
   | {
+      readonly type: "range3d";
+      /** First sheet of the span (as written; resolved case-insensitively). */
+      readonly sheetFrom: string;
+      /** Last sheet of the span. The span covers every sheet between. */
+      readonly sheetTo: string;
+      /** Cell rectangle applied on each sheet of the span (sheet unset). */
+      readonly range: RangeCoord;
+    }
+  | {
       readonly type: "spillref";
       readonly sheet: string | undefined;
       readonly sheetId: number | undefined;
@@ -48,6 +57,12 @@ export type Node =
 export interface Precedents {
   readonly cells: readonly { readonly sheet: string | undefined; readonly coord: CellCoord }[];
   readonly ranges: readonly RangeCoord[];
+  /** 3D references: the rectangle applies on every sheet of the span. */
+  readonly ranges3d: readonly {
+    readonly sheetFrom: string;
+    readonly sheetTo: string;
+    readonly range: RangeCoord;
+  }[];
   readonly names: readonly string[];
   /** Spill-range references (A1#): precedents are the anchor cell plus its spill range. */
   readonly spillRefs: readonly {
@@ -59,6 +74,7 @@ export interface Precedents {
 export function collectPrecedents(node: Node): Precedents {
   const cells: { sheet: string | undefined; coord: CellCoord }[] = [];
   const ranges: RangeCoord[] = [];
+  const ranges3d: { sheetFrom: string; sheetTo: string; range: RangeCoord }[] = [];
   const names: string[] = [];
   const spillRefs: { sheet: string | undefined; coord: CellCoord }[] = [];
   const walk = (n: Node): void => {
@@ -77,6 +93,9 @@ export function collectPrecedents(node: Node): Precedents {
       }
       case "range":
         ranges.push(n.range);
+        break;
+      case "range3d":
+        ranges3d.push({ sheetFrom: n.sheetFrom, sheetTo: n.sheetTo, range: n.range });
         break;
       case "name":
         names.push(n.name);
@@ -101,5 +120,5 @@ export function collectPrecedents(node: Node): Precedents {
     }
   };
   walk(node);
-  return { cells, ranges, names, spillRefs };
+  return { cells, ranges, ranges3d, names, spillRefs };
 }

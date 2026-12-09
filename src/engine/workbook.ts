@@ -62,6 +62,7 @@ import {
   type CellInput,
   type CellValue,
   type EvalValue,
+  type RangeValue,
 } from "./types";
 
 export interface WorkbookOptions {
@@ -188,6 +189,12 @@ export class Workbook implements WorkbookReader {
   private rangeDependents: CellRecord[] = [];
   /** Anchors with a spill attempt; their rectangles watch for changes. */
   private spillWatch: CellRecord[] = [];
+  /**
+   * True when some formula cell is dirty (or volatile) and might spill
+   * over cells being read. Guards evaluatePotentialAnchors so reading
+   * large empty ranges does not rescan every record per cell.
+   */
+  private dirtyAnchorsPending = false;
   private readonly cycleMembers = new Set<string>();
 
   constructor(options: WorkbookOptions = {}) {
@@ -205,6 +212,16 @@ export class Workbook implements WorkbookReader {
     if (!this.sheets.has(name)) {
       this.sheets.set(name, new Map());
       this.sheetOrder.push(name);
+      // A new sheet can fall inside existing 3D spans: re-evaluate
+      // every formula holding a 3D reference.
+      for (const sheetMap of this.sheets.values()) {
+        for (const rec of sheetMap.values()) {
+          if (rec.precedents?.ranges3d.length) {
+            rec.dirty = true;
+            this.markDependentsDirty(rec.sheet, rec.row, rec.col);
+          }
+        }
+      }
     }
     return new Sheet(this, name);
   }
@@ -229,6 +246,15 @@ export class Workbook implements WorkbookReader {
       if (name.toLowerCase() === lower) return name;
     }
     return undefined;
+  }
+
+  sheetSpan(sheetFrom: string, sheetTo: string): string[] | undefined {
+    const from = this.resolveSheetName(sheetFrom);
+    const to = this.resolveSheetName(sheetTo);
+    if (from === undefined || to === undefined) return undefined;
+    const i = this.sheetOrder.indexOf(from);
+    const j = this.sheetOrder.indexOf(to);
+    return this.sheetOrder.slice(Math.min(i, j), Math.max(i, j) + 1);
   }
 
   // --- defined names ------------------------------------------------------
@@ -324,6 +350,7 @@ export class Workbook implements WorkbookReader {
       rec.volatile = false;
     }
     rec.dirty = true;
+    this.dirtyAnchorsPending = true;
     this.dependentsIndex = undefined;
     this.dirtyRectDependents(rec, [oldRect]);
     this.markDependentsDirty(sheet, coord.row, coord.col);
@@ -391,6 +418,44 @@ export class Workbook implements WorkbookReader {
     return REF_ERR;
   }
 
+  readRangeValues(
+    sheet: string,
+    startRow: number,
+    startCol: number,
+    endRow: number,
+    endCol: number,
+  ): RangeValue {
+    const rows = endRow - startRow + 1;
+    const cols = endCol - startCol + 1;
+    const sheetMap = this.sheets.get(sheet);
+    if (!sheetMap) {
+      return makeRange(
+        rows,
+        cols,
+        new Array<CellValue>(rows * cols).fill(REF_ERR),
+        startRow,
+        startCol,
+        sheet,
+      );
+    }
+    // Materialize spills that could cover part of the range, then read
+    // only cells that hold records; the rest are empty. This keeps
+    // whole-column reads proportional to stored cells, not sheet size.
+    this.evaluatePotentialAnchors(sheet, endRow, endCol);
+    const values = new Array<CellValue>(rows * cols).fill(EMPTY);
+    for (const rec of sheetMap.values()) {
+      if (rec.row < startRow || rec.row > endRow || rec.col < startCol || rec.col > endCol) {
+        continue;
+      }
+      values[(rec.row - startRow) * cols + (rec.col - startCol)] = this.getCellValue(
+        sheet,
+        rec.row,
+        rec.col,
+      );
+    }
+    return makeRange(rows, cols, values, startRow, startCol, sheet);
+  }
+
   /** The anchor whose spill covers (r, c), if any. */
   private spillOwnerOf(
     sheet: string,
@@ -425,6 +490,7 @@ export class Workbook implements WorkbookReader {
 
   /** Evaluate dirty formula cells that could spill over (r, c). */
   private evaluatePotentialAnchors(sheet: string, r: number, c: number): void {
+    if (!this.dirtyAnchorsPending) return;
     const sheetMap = this.sheets.get(sheet);
     if (!sheetMap) return;
     const anchors: CellRecord[] = [];
@@ -441,6 +507,19 @@ export class Workbook implements WorkbookReader {
         this.getCellValue(anchor.sheet, anchor.row, anchor.col);
       }
     }
+    // Anchors evaluated above are clean now; only volatile formulas
+    // can spill differently on the next read. Other sheets may still
+    // hold dirty anchors, so rescan cheaply via the flag recompute.
+    this.dirtyAnchorsPending = this.anyDirtyAnchor();
+  }
+
+  private anyDirtyAnchor(): boolean {
+    for (const sheetMap of this.sheets.values()) {
+      for (const rec of sheetMap.values()) {
+        if (rec.ast !== undefined && (rec.dirty || rec.volatile)) return true;
+      }
+    }
+    return false;
   }
 
   /** Visit every cell of a spill rectangle except the anchor itself. */
@@ -621,6 +700,7 @@ export class Workbook implements WorkbookReader {
         case "literal":
         case "reference":
         case "range":
+        case "range3d":
         case "spillref":
         case "name":
         case "missing":
@@ -646,7 +726,9 @@ export class Workbook implements WorkbookReader {
           list.push(rec);
           this.dependentsIndex.set(key, list);
         }
-        if (rec.precedents.ranges.length > 0) this.rangeDependents.push(rec);
+        if (rec.precedents.ranges.length > 0 || rec.precedents.ranges3d.length > 0) {
+          this.rangeDependents.push(rec);
+        }
       }
     }
   }
@@ -659,6 +741,17 @@ export class Workbook implements WorkbookReader {
       if (rec.sheet === sheet && rec.row === r && rec.col === c) continue;
       for (const range of rec.precedents.ranges) {
         const normalized = normalizeRange({ ...range, sheet: range.sheet ?? rec.sheet });
+        if (rangeContains(normalized, sheet, r, c)) {
+          out.push(rec);
+          break;
+        }
+      }
+      // A 3D reference depends on the rectangle on every sheet of its
+      // span; the span is resolved against current sheet order.
+      for (const r3 of rec.precedents.ranges3d) {
+        const span = this.sheetSpan(r3.sheetFrom, r3.sheetTo);
+        if (!span?.includes(sheet)) continue;
+        const normalized = normalizeRange({ ...r3.range, sheet });
         if (rangeContains(normalized, sheet, r, c)) {
           out.push(rec);
           break;
@@ -687,6 +780,7 @@ export class Workbook implements WorkbookReader {
         if (seen.has(key)) continue;
         seen.add(key);
         dep.dirty = true;
+        this.dirtyAnchorsPending = true;
         queue.push({ sheet: dep.sheet, row: dep.row, col: dep.col });
         // Dependents of spilled cells depend on the anchor transitively:
         // enqueue the anchor's rectangle so they are dirtied too.
@@ -705,6 +799,7 @@ export class Workbook implements WorkbookReader {
 
   /** Evaluate every formula cell (dirty or volatile). */
   recalculate(): void {
+    this.dirtyAnchorsPending = true;
     for (const sheetMap of this.sheets.values()) {
       for (const rec of sheetMap.values()) {
         if (rec.ast !== undefined && (rec.dirty || (this.volatileRecalc && rec.volatile))) {

@@ -51,6 +51,12 @@ export interface WorkbookReader {
   hasSheet(sheet: string): boolean;
   /** Canonical sheet name for a case-insensitive lookup, if it exists. */
   resolveSheetName(sheet: string): string | undefined;
+  /**
+   * Sheets covered by a 3D span SheetFrom:SheetTo, in workbook order
+   * (endpoints may be written in either order). Undefined when either
+   * endpoint does not exist.
+   */
+  sheetSpan(sheetFrom: string, sheetTo: string): string[] | undefined;
   resolveName(name: string): EvalValue | undefined;
   /**
    * Resolve a spill-range reference (A1#): the anchor's active spill
@@ -58,6 +64,17 @@ export interface WorkbookReader {
    * anchor holds no spill.
    */
   getSpillRange(sheet: string, row: number, col: number): EvalValue;
+  /**
+   * Read a rectangular range. Implementations may exploit sparsity:
+   * cells without records are empty unless a spill covers them.
+   */
+  readRangeValues(
+    sheet: string,
+    startRow: number,
+    startCol: number,
+    endRow: number,
+    endCol: number,
+  ): RangeValue;
 }
 
 export class Evaluator {
@@ -132,19 +149,7 @@ export class Evaluator {
   }
 
   readRange(sheet: string, sr: number, sc: number, er: number, ec: number): RangeValue {
-    const rows = er - sr + 1;
-    const cols = ec - sc + 1;
-    const values: CellValue[] = [];
-    if (!this.reader.hasSheet(sheet)) {
-      for (let i = 0; i < rows * cols; i += 1) values.push(REF_ERR);
-      return makeRange(rows, cols, values, sr, sc, sheet);
-    }
-    for (let r = sr; r <= er; r += 1) {
-      for (let c = sc; c <= ec; c += 1) {
-        values.push(this.reader.getCellValue(sheet, r, c));
-      }
-    }
-    return makeRange(rows, cols, values, sr, sc, sheet);
+    return this.reader.readRangeValues(sheet, sr, sc, er, ec);
   }
 
   evaluate(node: Node, ctx: EvalContext): EvalValue {
@@ -165,6 +170,22 @@ export class Evaluator {
         const r: RangeCoord = normalizeRange(node.range);
         const sheet = this.reader.resolveSheetName(r.sheet ?? ctx.sheet) ?? r.sheet ?? ctx.sheet;
         return this.readRange(sheet, r.startRow, r.startCol, r.endRow, r.endCol);
+      }
+      case "range3d": {
+        const span = this.reader.sheetSpan(node.sheetFrom, node.sheetTo);
+        if (span === undefined) return REF_ERR;
+        const r: RangeCoord = normalizeRange(node.range);
+        // Stack the per-sheet rectangles sheet-major: rows are
+        // span.length * rectRows. Aggregate functions iterate every
+        // value, matching Excel 3D semantics.
+        const values: CellValue[] = [];
+        for (const sheet of span) {
+          const part = this.readRange(sheet, r.startRow, r.startCol, r.endRow, r.endCol);
+          for (const v of part.values) values.push(v);
+        }
+        const rectRows = r.endRow - r.startRow + 1;
+        const rectCols = r.endCol - r.startCol + 1;
+        return makeRange(span.length * rectRows, rectCols, values, r.startRow, r.startCol);
       }
       case "spillref": {
         const wanted = node.sheet ?? ctx.sheet;

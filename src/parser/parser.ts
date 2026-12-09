@@ -108,19 +108,32 @@ interface Token {
   text: string;
   pos: number;
   sheetId: number;
+  /** Second sheet id for a quoted 3D span ('Sheet1:Sheet3'!), else -1. */
+  sheetToId: number;
 }
 
 class Lexer {
   private i = 0;
-  readonly token: Token = { kind: T_EOF, text: "", pos: 0, sheetId: -1 };
+  readonly token: Token = { kind: T_EOF, text: "", pos: 0, sheetId: -1, sheetToId: -1 };
 
   constructor(private readonly src: string) {}
 
-  private set(kind: TokenKind, text: string, pos: number, sheetId = -1): void {
+  private set(kind: TokenKind, text: string, pos: number, sheetId = -1, sheetToId = -1): void {
     this.token.kind = kind;
     this.token.text = text;
     this.token.pos = pos;
     this.token.sheetId = sheetId;
+    this.token.sheetToId = sheetToId;
+  }
+
+  /** Capture lexer state so the parser can look ahead and rewind. */
+  snapshot(): { i: number; token: Token } {
+    return { i: this.i, token: { ...this.token } };
+  }
+
+  restore(snap: { i: number; token: Token }): void {
+    this.i = snap.i;
+    Object.assign(this.token, snap.token);
   }
 
   next(): void {
@@ -302,6 +315,19 @@ class Lexer {
       throw new FormulaParseError("expected ! after quoted sheet name", start);
     }
     this.i = i + 1;
+    // A quoted 3D span ('Sheet1:Sheet3'!) carries both endpoint names in
+    // one quoted string; sheet names cannot contain ':' in Excel.
+    const colon = s.indexOf(":");
+    if (colon > 0 && colon < s.length - 1) {
+      this.set(
+        T_SHEETREF,
+        "",
+        start,
+        sharedInterner.internSheet(s.slice(0, colon)),
+        sharedInterner.internSheet(s.slice(colon + 1)),
+      );
+      return;
+    }
     this.set(T_SHEETREF, "", start, sharedInterner.internSheet(s));
   }
 
@@ -506,6 +532,7 @@ class Parser {
     const text = this.tok.text;
     const pos = this.tok.pos;
     const sheetId = this.tok.sheetId;
+    const sheetToId = this.tok.sheetToId;
     switch (kind) {
       case T_NUMBER:
         this.advance();
@@ -524,7 +551,9 @@ class Parser {
         return this.parseArrayConstant();
       case T_SHEETREF:
         this.advance();
-        return this.parseReferenceRest(sheetId);
+        return sheetToId >= 0
+          ? this.parse3DRest(sheetId, sheetToId)
+          : this.parseReferenceRest(sheetId);
       case T_IDENT:
         this.advance();
         return this.parseIdent(text);
@@ -619,6 +648,18 @@ class Parser {
     if (e) return { type: "literal", value: e };
     const ref = this.tryReference(text, -1);
     if (ref) return ref;
+    // 3D reference with unquoted endpoints: Sheet1:Sheet3!A1. The colon
+    // is ambiguous with ranges, so look ahead for a sheet reference.
+    if (this.kind() === T_COLON) {
+      const snap = this.lexer.snapshot();
+      this.advance();
+      if (this.kind() === T_SHEETREF) {
+        const sheetToId = this.tok.sheetId;
+        this.advance();
+        return this.parse3DRest(sharedInterner.internSheet(text), sheetToId);
+      }
+      this.lexer.restore(snap);
+    }
     if (/^\$?[A-Za-z]{1,3}$/.test(text) && this.kind() === T_COLON) {
       return this.parseWholeColumn(text, -1);
     }
@@ -643,6 +684,75 @@ class Parser {
     }
     const sheet = sharedInterner.sheetName(sheetId);
     return { type: "name", name: `${sheet}!${text}` };
+  }
+
+  /** Parse the cell part of a 3D reference after SheetFrom:SheetTo!. */
+  private parse3DRest(sheetFromId: number, sheetToId: number): Node {
+    const sheetFrom = sharedInterner.sheetName(sheetFromId);
+    const sheetTo = sharedInterner.sheetName(sheetToId);
+    const kind = this.tok.kind;
+    const text = this.tok.text;
+    const pos = this.tok.pos;
+    this.advance();
+    const make = (range: RangeCoord): Node => ({
+      type: "range3d",
+      sheetFrom,
+      sheetTo,
+      range: normalizeRange({ ...range, sheet: undefined, sheetId: undefined }),
+    });
+    if (kind === T_NUMBER) {
+      // Whole-row start: Sheet1:Sheet3!1:3
+      if (this.tok.kind !== T_COLON) {
+        throw new FormulaParseError("expected : in 3D whole-row reference", pos);
+      }
+      this.advance();
+      const end = this.parseRangeEnd(-1);
+      return make({
+        sheet: undefined,
+        startRow: row(Number(text)),
+        startCol: col(1),
+        endRow: end.coord.row,
+        endCol: col(MAX_COL),
+      });
+    }
+    if (kind !== T_IDENT) {
+      throw new FormulaParseError("expected reference after 3D sheet span", pos);
+    }
+    const a1 = parseA1(text);
+    const coord = a1?.coord ?? (isR1C1(text) ? parseR1C1(text, this.origin) : undefined);
+    if (coord) {
+      if (this.tok.kind === T_COLON) {
+        this.advance();
+        const end = this.parseRangeEnd(-1);
+        return make({
+          sheet: undefined,
+          startRow: coord.row,
+          startCol: coord.col,
+          endRow: end.coord.row,
+          endCol: end.coord.col,
+        });
+      }
+      return make({
+        sheet: undefined,
+        startRow: coord.row,
+        startCol: coord.col,
+        endRow: coord.row,
+        endCol: coord.col,
+      });
+    }
+    if (/^\$?[A-Za-z]{1,3}$/.test(text) && this.tok.kind === T_COLON) {
+      // Whole-column: Sheet1:Sheet3!A:B
+      this.advance();
+      const end = this.parseRangeEnd(-1);
+      return make({
+        sheet: undefined,
+        startRow: row(1),
+        startCol: col(lettersToCol(text.replace("$", ""))),
+        endRow: row(MAX_ROW),
+        endCol: end.coord.col,
+      });
+    }
+    throw new FormulaParseError(`invalid 3D reference ${JSON.stringify(text)}`, pos);
   }
 
   private sheetNameOf(sheetId: number): string | undefined {
