@@ -3,8 +3,8 @@
  * Copyright 2026 Scheherazade
  * SPDX-License-Identifier: Apache-2.0
  */
-import { normalizeRange, type RangeCoord } from "../parser/address";
-import type { Node } from "../parser/ast";
+import { normalizeRange, type RangeCoord } from "@/parser/address";
+import type { Node } from "@/parser/ast";
 import {
   arithmetic,
   broadcastPick,
@@ -15,7 +15,7 @@ import {
   toBoolean,
   toNumber,
 } from "./coercion";
-import type { EvalContext, FunctionRegistry } from "../functions/registry";
+import type { EvalContext, FunctionRegistry } from "@/functions/registry";
 import {
   bool,
   CYCLE_ERR,

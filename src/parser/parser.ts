@@ -32,7 +32,7 @@ import {
 } from "./address";
 import type { BinaryOp, Node } from "./ast";
 import { sharedInterner } from "./interner";
-import { bool, err, num, str, type CellValue } from "../engine/types";
+import { bool, err, num, str, type CellValue } from "@/engine/types";
 
 export class FormulaParseError extends Error {
   readonly position: number;

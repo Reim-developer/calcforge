@@ -9,7 +9,7 @@ import {
   compareValues,
   scalarize,
   toBoolean,
-} from "../engine/coercion";
+} from "@/engine/coercion";
 import {
   bool,
   EMPTY,
@@ -18,7 +18,7 @@ import {
   type CellValue,
   type EvalValue,
   type RangeValue,
-} from "../engine/types";
+} from "@/engine/types";
 import { defineFunction, defineLazyFunction, type EvalContext, type FunctionDef } from "./registry";
 
 function evalScalar(ctx: EvalContext, node: Parameters<EvalContext["evaluate"]>[0]): CellValue {

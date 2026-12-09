@@ -9,7 +9,7 @@ import {
   compareValues,
   scalarize,
   toNumber,
-} from "../engine/coercion";
+} from "@/engine/coercion";
 import {
   EMPTY,
   NA_ERR,
@@ -20,7 +20,7 @@ import {
   type CellValue,
   type EvalValue,
   type RangeValue,
-} from "../engine/types";
+} from "@/engine/types";
 import { compileCriteria } from "./criteria";
 import { defineFunction, defineLazyFunction, type FunctionDef } from "./registry";
 

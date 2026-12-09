@@ -5,7 +5,7 @@
  */
 import type { CellCoord, RangeCoord } from "./address";
 import { sharedInterner } from "./interner";
-import type { CellValue } from "../engine/types";
+import type { CellValue } from "@/engine/types";
 
 export type BinaryOp = "+" | "-" | "*" | "/" | "^" | "&" | "=" | "<>" | "<" | "<=" | ">" | ">=";
 

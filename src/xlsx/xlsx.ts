@@ -12,8 +12,8 @@
  * runtime dependency.
  */
 import { unzip } from "./zip";
-import { bool, EMPTY, err, num, str, type CellValue, type ErrorCode } from "../engine/types";
-import { Workbook, type WorkbookOptions } from "../engine/workbook";
+import { bool, EMPTY, err, num, str, type CellValue, type ErrorCode } from "@/engine/types";
+import { Workbook, type WorkbookOptions } from "@/engine/workbook";
 
 export interface XlsxCell {
   readonly sheet: string;

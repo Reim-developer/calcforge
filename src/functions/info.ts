@@ -3,8 +3,8 @@
  * Copyright 2026 Scheherazade
  * SPDX-License-Identifier: Apache-2.0
  */
-import { scalarize } from "../engine/coercion";
-import { bool, EMPTY, num, type CellValue } from "../engine/types";
+import { scalarize } from "@/engine/coercion";
+import { bool, EMPTY, num, type CellValue } from "@/engine/types";
 import { defineFunction, defineLazyFunction, type FunctionDef } from "./registry";
 
 function evalScalar(

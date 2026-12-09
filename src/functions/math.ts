@@ -3,7 +3,7 @@
  * Copyright 2026 Scheherazade
  * SPDX-License-Identifier: Apache-2.0
  */
-import { DIV0, NUM_ERR, num, VALUE_ERR, type CellValue } from "../engine/types";
+import { DIV0, NUM_ERR, num, VALUE_ERR, type CellValue } from "@/engine/types";
 import { defineFunction, type FunctionDef } from "./registry";
 
 function finite(n: number): CellValue {

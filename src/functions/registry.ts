@@ -27,9 +27,9 @@ import {
   toBoolean,
   toNumber,
   toText,
-} from "../engine/coercion";
-import type { Node } from "../parser/ast";
-import { sharedInterner } from "../parser/interner";
+} from "@/engine/coercion";
+import type { Node } from "@/parser/ast";
+import { sharedInterner } from "@/parser/interner";
 import {
   EMPTY,
   NAME_ERR,
@@ -37,7 +37,7 @@ import {
   type CellValue,
   type EvalValue,
   type RangeValue,
-} from "../engine/types";
+} from "@/engine/types";
 
 export type ArgKind = "number" | "string" | "boolean" | "value" | "range" | "any" | "numbers";
 

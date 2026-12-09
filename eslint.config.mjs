@@ -72,25 +72,43 @@ export default tseslint.config(
       "@typescript-eslint/prefer-readonly": "error",
       "@typescript-eslint/explicit-module-boundary-types": "error",
       "@typescript-eslint/no-non-null-assertion": "error",
-      // Import convention: relative imports within src. The @/ alias is
-      // banned so that imports resolve identically in source, tests,
-      // and the published package, with no alias configuration for
-      // consumers or tooling to replicate. Deep relative imports
-      // beyond ../../ are banned; use Node subpath imports (#...) from
-      // the package.json "imports" field instead.
+    },
+  },
+  {
+    // Import convention: cross-subsystem imports inside src use the
+    // @/ alias (tsconfig paths, resolved by tsup at build time);
+    // same-directory imports stay "./x". Parent-directory traversal
+    // is banned so subsystem boundaries stay visible in the import
+    // specifier.
+    files: ["src/**/*.ts"],
+    rules: {
       "no-restricted-imports": [
         "error",
         {
           patterns: [
             {
-              group: ["@/*", "@/"],
+              regex: "^\\.\\./",
               message:
-                "Do not use the @/ alias: imports must resolve identically in source, tests, and the published package. Use relative imports.",
+                "Do not use parent-directory imports in src. Use the @/ alias for cross-subsystem imports (bundler-resolved, no parent traversal).",
             },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    // Tests import the public API as "calcforge"; reaching into src
+    // internals goes through the @/ alias, never parent traversal.
+    files: ["tests/**/*.ts"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
             {
-              group: ["../../../*"],
+              regex: "^\\.\\./src/",
               message:
-                "Relative imports deeper than ../../ are banned. Use a Node subpath import (#...) declared in package.json imports.",
+                'Do not import src internals by parent traversal. Import the public API as "calcforge" or use the @/ alias.',
             },
           ],
         },

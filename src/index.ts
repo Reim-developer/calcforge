@@ -19,9 +19,9 @@ export {
   type ColIndex,
   type RangeCoord,
   type RowIndex,
-} from "./parser/address";
-export type { BinaryOp, Node, Precedents } from "./parser/ast";
-export { collectPrecedents } from "./parser/ast";
+} from "@/parser/address";
+export type { BinaryOp, Node, Precedents } from "@/parser/ast";
+export { collectPrecedents } from "@/parser/ast";
 export {
   compareValues,
   numberToText,
@@ -30,7 +30,7 @@ export {
   toBoolean,
   toNumber,
   toText,
-} from "./engine/coercion";
+} from "@/engine/coercion";
 export {
   dateToSerial,
   parseDateText,
@@ -41,8 +41,8 @@ export {
   ymdToSerial,
   type Hms,
   type Ymd,
-} from "./engine/dates";
-export { Evaluator, type WorkbookReader } from "./engine/evaluator";
+} from "@/engine/dates";
+export { Evaluator, type WorkbookReader } from "@/engine/evaluator";
 export {
   defineArrayFunction,
   defineFunction,
@@ -55,9 +55,9 @@ export {
   type FunctionDef,
   type Impl,
   type SpecBase,
-} from "./functions/registry";
-export { parseFormula, FormulaParseError, type ParseOptions } from "./parser/parser";
-export { Interner, sharedInterner } from "./parser/interner";
+} from "@/functions/registry";
+export { parseFormula, FormulaParseError, type ParseOptions } from "@/parser/parser";
+export { Interner, sharedInterner } from "@/parser/interner";
 export {
   assertNever,
   bool,
@@ -83,13 +83,13 @@ export {
   type ErrorCode,
   type EvalValue,
   type RangeValue,
-} from "./engine/types";
+} from "@/engine/types";
 export {
   defaultRegistry,
   Sheet,
   Workbook,
   WorkbookBuilder,
   type WorkbookOptions,
-} from "./engine/workbook";
-export { readXlsx, workbookFromXlsx, type XlsxCell, type XlsxWorkbookData } from "./xlsx/xlsx";
-export { inflate, unzip, ZipError, type ZipEntry } from "./xlsx/zip";
+} from "@/engine/workbook";
+export { readXlsx, workbookFromXlsx, type XlsxCell, type XlsxWorkbookData } from "@/xlsx/xlsx";
+export { inflate, unzip, ZipError, type ZipEntry } from "@/xlsx/zip";

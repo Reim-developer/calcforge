@@ -3,9 +3,9 @@
  * Copyright 2026 Scheherazade
  * SPDX-License-Identifier: Apache-2.0
  */
-import { numberToText, parseNumberText, scalarize, toText } from "../engine/coercion";
-import { serialToHms, serialToYmd } from "../engine/dates";
-import { EMPTY, num, str, VALUE_ERR, type CellValue, type RangeValue } from "../engine/types";
+import { numberToText, parseNumberText, scalarize, toText } from "@/engine/coercion";
+import { serialToHms, serialToYmd } from "@/engine/dates";
+import { EMPTY, num, str, VALUE_ERR, type CellValue, type RangeValue } from "@/engine/types";
 import { defineFunction, type FunctionDef } from "./registry";
 
 function intArg(n: number): number {

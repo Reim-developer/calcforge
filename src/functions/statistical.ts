@@ -3,7 +3,7 @@
  * Copyright 2026 Scheherazade
  * SPDX-License-Identifier: Apache-2.0
  */
-import { flattenValues } from "../engine/coercion";
+import { flattenValues } from "@/engine/coercion";
 import {
   DIV0,
   EMPTY,
@@ -13,7 +13,7 @@ import {
   type CellValue,
   type EvalValue,
   type RangeValue,
-} from "../engine/types";
+} from "@/engine/types";
 import { compileCriteria } from "./criteria";
 import { defineFunction, defineLazyFunction, type FunctionDef } from "./registry";
 

@@ -17,7 +17,8 @@
     "target": "ES2022",
     "types": ["node", "vitest/globals"],
     "paths": {
-      "calcforge": ["./src/index.ts"]
+      "calcforge": ["./src/index.ts"],
+      "@/*": ["./src/*"]
     },
     "baseUrl": "."
   },

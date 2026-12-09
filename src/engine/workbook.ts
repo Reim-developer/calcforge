@@ -35,20 +35,20 @@ import {
   type CellAddress,
   type CellCoord,
   type RangeCoord,
-} from "../parser/address";
-import { collectPrecedents, type Node, type Precedents } from "../parser/ast";
+} from "@/parser/address";
+import { collectPrecedents, type Node, type Precedents } from "@/parser/ast";
 import { scalarize } from "./coercion";
 import { Evaluator, type WorkbookReader } from "./evaluator";
-import { arrayFunctions } from "../functions/arrays";
-import { datetimeFunctions } from "../functions/datetime";
-import { infoFunctions } from "../functions/info";
-import { logicalFunctions } from "../functions/logical";
-import { lookupFunctions } from "../functions/lookup";
-import { mathFunctions } from "../functions/math";
-import { FunctionRegistry } from "../functions/registry";
-import { statisticalFunctions } from "../functions/statistical";
-import { textFunctions } from "../functions/text";
-import { parseFormula } from "../parser/parser";
+import { arrayFunctions } from "@/functions/arrays";
+import { datetimeFunctions } from "@/functions/datetime";
+import { infoFunctions } from "@/functions/info";
+import { logicalFunctions } from "@/functions/logical";
+import { lookupFunctions } from "@/functions/lookup";
+import { mathFunctions } from "@/functions/math";
+import { FunctionRegistry } from "@/functions/registry";
+import { statisticalFunctions } from "@/functions/statistical";
+import { textFunctions } from "@/functions/text";
+import { parseFormula } from "@/parser/parser";
 import {
   CYCLE_ERR,
   EMPTY,

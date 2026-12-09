@@ -9,7 +9,7 @@
  * RangeValue that spills from the formula cell (see the workbook
  * spill rules), or a scalar error value.
  */
-import { toBoolean, toNumber } from "../engine/coercion";
+import { toBoolean, toNumber } from "@/engine/coercion";
 import {
   CALC_ERR,
   EMPTY,
@@ -20,7 +20,7 @@ import {
   type CellValue,
   type EvalValue,
   type RangeValue,
-} from "../engine/types";
+} from "@/engine/types";
 import { defineArrayFunction, type EvalContext, type FunctionDef } from "./registry";
 
 /** Largest array SEQUENCE/RANDARRAY will materialize. */
