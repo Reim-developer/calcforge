@@ -1,12 +1,8 @@
 # Performance
 
-This document is a benchmarking guide. It defines the workloads, the
-commands that run them, the environment details required to interpret
-results, and the algorithmic guarantees the library makes. Absolute
-timings are not published as claims: they vary by device, storage, OS
-scheduling, and runtime version, so a results table would mislead.
-Readers measure on their own hardware and interpret ratios from the
-same session.
+This document defines the benchmark workloads, the commands that
+run them, the environment details required to interpret results,
+and the algorithmic guarantees the library makes.
 
 ## Guarantees (device-independent)
 
@@ -83,18 +79,3 @@ comparison bench measures:
 
 These three numbers measure different amounts of work by design; the
 bench file names each case accordingly.
-
-## Illustrative same-session ratios
-
-Measured 2026-12-09 on the development VM (Node v24.22.1, Linux
-x86-64, shared vCPUs; high run-to-run variance, p75 used). These are
-illustrations of relative behavior on that machine, not guarantees:
-
-- Parser rewrite (char-class dispatch table, string interner,
-  pull-based lexer) versus the previous lexer, same workloads:
-  long formula 33.3 us to 12.1 us p75 (2.8x), 100 small formulas
-  291 us to 96.7 us p75 (3.0x), call-heavy formula 12.5 us to
-  8.1 us p75 (1.5x).
-- A 1000-cell dependency chain re-evaluates after one input change
-  in about 2.2 ms p75 on that machine; the guarantee is the
-  incremental property above, not the absolute figure.
