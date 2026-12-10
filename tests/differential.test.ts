@@ -506,21 +506,57 @@ const KNOWN_DIVERGENCES: Record<string, Divergence> = {
   // calling a LAMBDA defined name (#NAME?/#VALUE!/#N/A cached). The
   // expected values below are Excel semantics (Microsoft LET/LAMBDA
   // documentation), hand-derived and asserted by the spec block.
-  "lambda:Sheet1!B1": { classification: "oracle: LibreOffice 24.2 cannot call LAMBDA defined names", expected: "1" },
-  "lambda:Sheet1!B2": { classification: "oracle: LibreOffice 24.2 cannot call LAMBDA defined names", expected: "120" },
-  "lambda:Sheet1!B3": { classification: "oracle: LibreOffice 24.2 cannot call LAMBDA defined names", expected: "3628800" },
-  "lambda:Sheet1!B4": { classification: "oracle: LibreOffice 24.2 cannot call LAMBDA defined names", expected: "42" },
-  "lambda:Sheet1!B5": { classification: "oracle: LibreOffice 24.2 cannot call LAMBDA defined names", expected: "6" },
-  "lambda:Sheet1!B6": { classification: "oracle: LibreOffice 24.2 cannot call LAMBDA defined names", expected: "5" },
-  "lambda:Sheet1!B7": { classification: "oracle: LibreOffice 24.2 cannot call LAMBDA defined names", expected: "30" },
-  "lambda:Sheet1!B8": { classification: "oracle: LibreOffice 24.2 cannot call LAMBDA defined names", expected: "13" },
-  "lambda:Sheet1!B9": { classification: "oracle: LibreOffice 24.2 cannot call LAMBDA defined names", expected: "720" },
+  "lambda:Sheet1!B1": {
+    classification: "oracle: LibreOffice 24.2 cannot call LAMBDA defined names",
+    expected: "1",
+  },
+  "lambda:Sheet1!B2": {
+    classification: "oracle: LibreOffice 24.2 cannot call LAMBDA defined names",
+    expected: "120",
+  },
+  "lambda:Sheet1!B3": {
+    classification: "oracle: LibreOffice 24.2 cannot call LAMBDA defined names",
+    expected: "3628800",
+  },
+  "lambda:Sheet1!B4": {
+    classification: "oracle: LibreOffice 24.2 cannot call LAMBDA defined names",
+    expected: "42",
+  },
+  "lambda:Sheet1!B5": {
+    classification: "oracle: LibreOffice 24.2 cannot call LAMBDA defined names",
+    expected: "6",
+  },
+  "lambda:Sheet1!B6": {
+    classification: "oracle: LibreOffice 24.2 cannot call LAMBDA defined names",
+    expected: "5",
+  },
+  "lambda:Sheet1!B7": {
+    classification: "oracle: LibreOffice 24.2 cannot call LAMBDA defined names",
+    expected: "30",
+  },
+  "lambda:Sheet1!B8": {
+    classification: "oracle: LibreOffice 24.2 cannot call LAMBDA defined names",
+    expected: "13",
+  },
+  "lambda:Sheet1!B9": {
+    classification: "oracle: LibreOffice 24.2 cannot call LAMBDA defined names",
+    expected: "720",
+  },
   "lambda:Sheet1!C1": { classification: "oracle: LibreOffice 24.2 lacks LET", expected: "10" },
   "lambda:Sheet1!C2": { classification: "oracle: LibreOffice 24.2 lacks LET", expected: "21" },
   "lambda:Sheet1!C3": { classification: "oracle: LibreOffice 24.2 lacks LET", expected: "#DIV/0!" },
-  "lambda:Sheet1!C4": { classification: "oracle: LibreOffice 24.2 lacks immediate LAMBDA invocation", expected: "6" },
-  "lambda:Sheet1!C5": { classification: "oracle: LibreOffice 24.2 lacks ISOMITTED and immediate invocation", expected: "5" },
-  "lambda:Sheet1!C6": { classification: "oracle: LibreOffice 24.2 lacks ISOMITTED and immediate invocation", expected: "8" },
+  "lambda:Sheet1!C4": {
+    classification: "oracle: LibreOffice 24.2 lacks immediate LAMBDA invocation",
+    expected: "6",
+  },
+  "lambda:Sheet1!C5": {
+    classification: "oracle: LibreOffice 24.2 lacks ISOMITTED and immediate invocation",
+    expected: "5",
+  },
+  "lambda:Sheet1!C6": {
+    classification: "oracle: LibreOffice 24.2 lacks ISOMITTED and immediate invocation",
+    expected: "8",
+  },
   "lambda:Sheet1!C7": { classification: "oracle: LibreOffice 24.2 lacks LET", expected: "15" },
   "lambda:Sheet1!C8": { classification: "oracle: LibreOffice 24.2 lacks LET", expected: "12" },
   "lambda:Sheet1!C9": { classification: "oracle: LibreOffice 24.2 lacks MAP", expected: "30" },
@@ -529,13 +565,28 @@ const KNOWN_DIVERGENCES: Record<string, Divergence> = {
   "lambda:Sheet1!C12": { classification: "oracle: LibreOffice 24.2 lacks SCAN", expected: "23" },
   "lambda:Sheet1!C13": { classification: "oracle: LibreOffice 24.2 lacks BYROW", expected: "10" },
   "lambda:Sheet1!C14": { classification: "oracle: LibreOffice 24.2 lacks BYCOL", expected: "4" },
-  "lambda:Sheet1!C15": { classification: "oracle: LibreOffice 24.2 lacks MAKEARRAY", expected: "18" },
-  "lambda:Sheet1!C16": { classification: "oracle: LibreOffice 24.2 lacks LAMBDA cell values; Excel shows #CALC!", expected: "#CALC!" },
-  "lambda:Sheet1!C17": { classification: "oracle: LibreOffice 24.2 lacks MAP", expected: "#DIV/0!" },
-  "lambda:Sheet1!C18": { classification: "oracle: LibreOffice 24.2 lacks REDUCE", expected: "#DIV/0!" },
+  "lambda:Sheet1!C15": {
+    classification: "oracle: LibreOffice 24.2 lacks MAKEARRAY",
+    expected: "18",
+  },
+  "lambda:Sheet1!C16": {
+    classification: "oracle: LibreOffice 24.2 lacks LAMBDA cell values; Excel shows #CALC!",
+    expected: "#CALC!",
+  },
+  "lambda:Sheet1!C17": {
+    classification: "oracle: LibreOffice 24.2 lacks MAP",
+    expected: "#DIV/0!",
+  },
+  "lambda:Sheet1!C18": {
+    classification: "oracle: LibreOffice 24.2 lacks REDUCE",
+    expected: "#DIV/0!",
+  },
   "lambda:Sheet1!C19": { classification: "oracle: LibreOffice 24.2 lacks MAP", expected: "30" },
   "lambda:Sheet1!C20": { classification: "oracle: LibreOffice 24.2 lacks MAP", expected: "10" },
-  "lambda:Sheet1!C21": { classification: "oracle: LibreOffice 24.2 lacks MAP", expected: "#DIV/0!" },
+  "lambda:Sheet1!C21": {
+    classification: "oracle: LibreOffice 24.2 lacks MAP",
+    expected: "#DIV/0!",
+  },
   "lambda:Sheet1!C22": { classification: "oracle: LibreOffice 24.2 lacks MAP", expected: "40" },
   "lambda:Sheet1!C23": { classification: "oracle: LibreOffice 24.2 lacks SCAN", expected: "3" },
   "lambda:Sheet1!C24": { classification: "oracle: LibreOffice 24.2 lacks SCAN", expected: "4" },

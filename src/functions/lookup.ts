@@ -40,6 +40,10 @@ function collectNameNodes(node: Node): Extract<Node, { type: "name" }>[] {
       case "call":
         for (const a of n.args) walk(a);
         break;
+      case "invoke":
+        walk(n.callee);
+        for (const a of n.args) walk(a);
+        break;
       case "unary":
         walk(n.operand);
         break;

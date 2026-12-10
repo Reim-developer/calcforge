@@ -84,14 +84,9 @@ export class Environment {
 
   /** The binding for a name, innermost frame first. */
   lookup(name: string): Binding | undefined {
-    const key = name.toUpperCase();
-    let env: Environment | undefined = this;
-    while (env) {
-      const binding = env.frame.get(key);
-      if (binding) return binding;
-      env = env.parent;
-    }
-    return undefined;
+    const binding = this.frame.get(name.toUpperCase());
+    if (binding) return binding;
+    return this.parent?.lookup(name);
   }
 }
 

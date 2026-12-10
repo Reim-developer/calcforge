@@ -3,12 +3,7 @@
  * Copyright 2026 Scheherazade
  * SPDX-License-Identifier: Apache-2.0
  */
-import {
-  parseA1,
-  parseR1C1,
-  type CellCoord,
-  type RangeCoord,
-} from "@/parser/address";
+import { parseA1, parseR1C1, type CellCoord, type RangeCoord } from "@/parser/address";
 import { sharedInterner } from "@/parser/interner";
 import type { CellValue } from "@/engine/types";
 
@@ -258,8 +253,7 @@ export function collectPrecedents(
           // A call whose name is a cell reference invokes the lambda
           // stored in that cell: the cell is a precedent.
           const refCoord =
-            parseA1(n.name)?.coord ??
-            (origin ? parseR1C1(n.name, origin) : undefined);
+            parseA1(n.name)?.coord ?? (origin ? parseR1C1(n.name, origin) : undefined);
           if (refCoord) cells.push({ sheet: undefined, coord: refCoord });
         }
         for (const a of n.args) walk(a, locals);

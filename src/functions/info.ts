@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 import { scalarize } from "@/engine/coercion";
-import { bool, EMPTY, num, type CellValue } from "@/engine/types";
+import { bool, CALC_ERR, EMPTY, num, type CellValue } from "@/engine/types";
 import { defineFunction, defineLazyFunction, type FunctionDef } from "@/functions/registry";
 
 function evalScalar(
@@ -91,6 +91,8 @@ export const infoFunctions: FunctionDef[] = [
           return num(4);
         case "error":
           return num(16);
+        case "lambda":
+          return CALC_ERR;
         case "empty":
           return num(1);
         default:

@@ -47,7 +47,8 @@ export interface NamedLambdaInfo {
 }
 
 /** Spill-attempt rectangles the graph treats as dependencies. */
-export interface SpillWatchProvider {  /** Anchors with a spill attempt; their rectangles watch for changes. */
+export interface SpillWatchProvider {
+  /** Anchors with a spill attempt; their rectangles watch for changes. */
   watchers(): readonly CellRecord[];
   /** Rebuild the watch list from the given records. */
   rebuildWatch(records: Iterable<CellRecord>): void;

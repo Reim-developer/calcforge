@@ -143,7 +143,10 @@ export class Evaluator {
       callDepth,
       evaluate: (node) => this.evaluate(node, ctx),
       evaluateIn: (node, innerEnv) =>
-        this.evaluate(node, this.makeContext(sheet, originRow, originCol, now, random, innerEnv, callDepth)),
+        this.evaluate(
+          node,
+          this.makeContext(sheet, originRow, originCol, now, random, innerEnv, callDepth),
+        ),
       invokeLambda: (lambda, args) => this.invokeLambda(lambda, args, ctx),
       makeLambda: (params, body) => this.makeLambda(params, body, ctx),
       resolveRef: (node) => this.resolver.resolveRefCtx(node, ctx),
@@ -468,10 +471,7 @@ export class Evaluator {
    * (A1(5)). Invoking a non-lambda value is #VALUE!; an unknown
    * name is #NAME?.
    */
-  private resolveCall(
-    node: Extract<Node, { type: "call" }>,
-    ctx: EvalContext,
-  ): EvalValue {
+  private resolveCall(node: Extract<Node, { type: "call" }>, ctx: EvalContext): EvalValue {
     const binding = ctx.env?.lookup(node.name);
     if (binding) {
       if (isOmitted(binding.value) || binding.value.kind !== "lambda") return VALUE_ERR;

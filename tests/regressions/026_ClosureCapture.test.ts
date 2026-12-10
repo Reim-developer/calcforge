@@ -18,10 +18,7 @@ describe("regression 026: closure capture", () => {
   it("two lambdas capture distinct environments", () => {
     const wb = new Workbook();
     const s = wb.sheet("Sheet1");
-    s.setFormula(
-      "A1",
-      "LET(mk,LAMBDA(n,LAMBDA(x,x+n)),LET(f,mk(1),LET(g,mk(2),f(10)*100+g(10))))",
-    );
+    s.setFormula("A1", "LET(mk,LAMBDA(n,LAMBDA(x,x+n)),LET(f,mk(1),LET(g,mk(2),f(10)*100+g(10))))");
     // f captures n=1 -> 11; g captures n=2 -> 12; 11*100+12 = 1112.
     expect(s.getNumber("A1")).toBe(1112);
   });

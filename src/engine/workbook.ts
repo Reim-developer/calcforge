@@ -303,7 +303,7 @@ export class Workbook implements WorkbookReader {
   /** Graph provider: a defined name's lambda precedents and volatility. */
   private namedLambdaInfo(name: string): NamedLambdaInfo | undefined {
     const value = this.definedNames.get(name.toUpperCase());
-    if (!value || value.kind !== "lambda") return undefined;
+    if (value?.kind !== "lambda") return undefined;
     return {
       precedents: collectPrecedents(
         value.body,
