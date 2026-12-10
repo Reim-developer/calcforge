@@ -33,7 +33,9 @@ export {
   type Hms,
   type Ymd,
 } from "@/engine/dates";
-export { Evaluator, type WorkbookReader } from "@/engine/evaluator";
+export { Evaluator, MAX_LAMBDA_DEPTH, type WorkbookReader } from "@/engine/evaluator";
+export { isLambda, type LambdaValue } from "@/engine/environment";
+export type { LambdaParam } from "@/parser/ast";
 export type { ResolvedRef } from "@/engine/reference-resolver";
 export {
   defineArrayFunction,

@@ -458,7 +458,23 @@ export function workbookFromXlsx(data: Uint8Array, options: WorkbookOptions = {}
   }
   // Defined names resolve to values (the model's name store holds
   // values, so reference-form names import as their current values).
-  for (const dn of parsed.definedNames) {
+  // Lambda defined names import as callable lambdas: two passes so
+  // a lambda whose defining expression reads another name still
+  // resolves.
+  const pendingNames = [...parsed.definedNames];
+  for (let pass = 0; pass < 2 && pendingNames.length > 0; pass += 1) {
+    for (let i = pendingNames.length - 1; i >= 0; i -= 1) {
+      const dn = pendingNames[i];
+      if (!dn) continue;
+      try {
+        wb.defineLambda(dn.name, stripFuturePrefixes(dn.text));
+        pendingNames.splice(i, 1);
+      } catch {
+        // Not a lambda definition; the value path below handles it.
+      }
+    }
+  }
+  for (const dn of pendingNames) {
     const value = resolveDefinedName(wb, dn.text);
     if (value !== undefined) wb.defineName(dn.name, value);
   }

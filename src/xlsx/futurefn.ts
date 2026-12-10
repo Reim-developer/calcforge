@@ -26,13 +26,22 @@ const XLWS_FUNCTIONS = new Set([
 
 /** Other post-2007 functions stored as _xlfn.NAME. */
 const XLFN_FUNCTIONS = new Set([
+  "BYCOL",
+  "BYROW",
   "CONCAT",
   "DAYS",
   "IFNA",
   "IFS",
+  "ISOMITTED",
+  "LAMBDA",
+  "LET",
+  "MAKEARRAY",
+  "MAP",
   "MAXIFS",
   "MINIFS",
   "PERCENTILE.INC",
+  "REDUCE",
+  "SCAN",
   "SWITCH",
   "TEXTAFTER",
   "TEXTBEFORE",
