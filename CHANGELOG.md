@@ -31,6 +31,14 @@
 
 ### Changed
 
+- Examples are now standalone programs that print their results
+  (expected values in trailing comments) instead of assertion
+  scripts; the test suite executes each example and asserts its
+  output. The library's internals were reorganized by
+  responsibility (dependency graph, recalculation, spills, table
+  engine, layout, reference resolution, lexer, search, and
+  format-mask modules); library behavior is unchanged.
+
 - Criteria matching now follows Excel's criteria semantics
   throughout the COUNTIF/SUMIF family: text criteria that parse
   as numbers or dates match numeric text cells, relational
