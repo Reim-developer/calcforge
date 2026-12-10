@@ -10,6 +10,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { run as basic } from "../examples/basic";
+import { run as criteria } from "../examples/criteria";
 import { run as dates } from "../examples/dates";
 import { run as dynamicArrays } from "../examples/dynamic-arrays";
 import { run as errorsAndCycles } from "../examples/errors-and-cycles";
@@ -34,6 +35,9 @@ describe("examples", () => {
   });
   it("lookup-and-custom-functions", () => {
     expect(lookup()).toContain("banana price: 20");
+  });
+  it("criteria", () => {
+    expect(criteria()).toContain("XLOOKUP tier for 320: pro");
   });
   it("dates", () => {
     expect(dates()).toContain("2024-01-15 serial: 45306");

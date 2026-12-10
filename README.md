@@ -52,7 +52,8 @@ section 4.1, with an injectable clock and random source. Errors are values
 (`#DIV/0!`, `#VALUE!`, `#REF!`, `#NAME?`, `#NUM!`, `#N/A`, `#NULL!`,
 `#CYCLE!`, `#SPILL!`, `#CALC!`), never thrown exceptions. Workbooks
 round-trip through XLSX: `workbookFromXlsx` reads and `workbookToXlsx`
-writes, including formulas, number formats, and tables.
+writes, including formulas, number formats, tables, merged cells,
+freeze panes, and custom column widths and row heights.
 
 ## Documentation
 

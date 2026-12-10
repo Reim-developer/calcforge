@@ -53,6 +53,16 @@ class Workbook {
   setNumberFormat(sheet: string, address: CellAddress | string, format: string | undefined): void;
   getNumberFormat(sheet: string, address: CellAddress | string): string | undefined;
 
+  merge(sheet: string, range: string): void;
+  unmerge(sheet: string, range: string): void;
+  merges(sheet: string): string[];
+  freezePanes(sheet: string, cell: string | undefined): void;
+  frozenPanes(sheet: string): string | undefined;
+  setColumnWidth(sheet: string, column: string | number, width: number | undefined): void;
+  getColumnWidth(sheet: string, column: string | number): number | undefined;
+  setRowHeight(sheet: string, row: number, height: number | undefined): void;
+  getRowHeight(sheet: string, row: number): number | undefined;
+
   defineName(name: string, value: CellInput | EvalValue): void;
   resolveName(name: string): EvalValue | undefined;
 
@@ -105,6 +115,15 @@ class Sheet {
   getFormula(address: CellAddress | string): string | undefined;
   setNumberFormat(address: CellAddress | string, format: string | undefined): void;
   getNumberFormat(address: CellAddress | string): string | undefined;
+  merge(range: string): this;
+  unmerge(range: string): this;
+  merges(): string[];
+  freezePanes(cell: string | undefined): this;
+  frozenPanes(): string | undefined;
+  setColumnWidth(column: string | number, width: number | undefined): this;
+  getColumnWidth(column: string | number): number | undefined;
+  setRowHeight(row: number, height: number | undefined): this;
+  getRowHeight(row: number): number | undefined;
   addTable(name: string, ref: string, options?: AddTableOptions): TableInfo;
   tables(): TableInfo[];
   appendTableRow(name: string, values: readonly CellInput[]): number;
@@ -116,6 +135,15 @@ when it has the named kind and `undefined` otherwise; they do not
 coerce. Use `getValue` when the error code matters. Formula
 coercion rules are specified in
 [formula-language.md](formula-language.md) section 5.
+
+Sheet layout methods (`merge`, `unmerge`, `merges`,
+`freezePanes`, `frozenPanes`, `setColumnWidth`, `getColumnWidth`,
+`setRowHeight`, `getRowHeight`) are specified in
+[xlsx.md](xlsx.md) section 3. Column widths are in Excel
+character units; row heights are in points. Merging clears
+covered cells, and writes to covered cells throw. Layout
+methods throw on malformed ranges, overlapping merges or tables,
+and invalid dimensions.
 
 ## 4. Recalculation
 
