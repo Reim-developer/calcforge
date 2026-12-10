@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- LET and LAMBDA with lexical environments: sequential LET
+  bindings (eager evaluation; an error binding propagates),
+  closures capturing their defining environment, optional
+  LAMBDA parameters with ISOMITTED, and invocation through
+  immediate calls, LET-bound names, defined names, and cell
+  references. A lambda cell displays `#CALC!` until invoked.
+  Recursion through defined names or LET-bound names is
+  bounded at 256 nested invocations (`#CALC!` beyond).
+  `Workbook.defineLambda` defines a named lambda from formula
+  text. The higher-order array functions MAP, REDUCE, SCAN,
+  BYROW, BYCOL, and MAKEARRAY complete the family (166
+  functions). LET/LAMBDA formulas and lambda defined names
+  round-trip through XLSX with `_xlfn.` storage. Precedents
+  flow through LET bindings and named-lambda bodies, and
+  volatile lambda bodies make callers volatile-affected.
+  Specified in docs/lambda.md.
+
 ## 0.5.0 - 2026-12-10
 
 ### Added

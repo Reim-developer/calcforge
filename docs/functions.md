@@ -1,6 +1,6 @@
 # Function catalog
 
-calcforge implements 157 Excel-compatible functions. Signatures
+calcforge implements 166 Excel-compatible functions. Signatures
 below use Excel conventions: `name(required, [optional], ...)`
 where `...` accepts further arguments of the same kind. Unknown
 function names evaluate to `#NAME?`. Custom functions are covered
@@ -215,3 +215,8 @@ Dates are Excel 1900 serials; see
 FILTER, SORT, SORTBY, UNIQUE, SEQUENCE, RANDARRAY, TAKE, DROP,
 HSTACK, VSTACK, and TRANSPOSE are specified in
 [dynamic-arrays.md](dynamic-arrays.md) section 5.
+
+## LET, LAMBDA, and higher-order functions
+
+LET, LAMBDA, ISOMITTED, MAP, REDUCE, SCAN, BYROW, BYCOL, and
+MAKEARRAY are specified in [lambda.md](lambda.md).

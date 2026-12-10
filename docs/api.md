@@ -34,6 +34,16 @@ Constructor helpers build values directly: `num(n)`, `str(s)`,
 `NAME_ERR`, `NUM_ERR`, `NULL_ERR`, `REF_ERR`, `VALUE_ERR`, `CYCLE_ERR`,
 `SPILL_ERR`, `CALC_ERR`.
 
+Evaluation also produces `EvalValue`, which extends `CellValue`
+with array results (`RangeValue`) and lambda values
+(`LambdaValue`). A cell whose formula result is a lambda stores
+the lambda: `getValue` reports it as the error value `#CALC!`
+(Excel displays `#CALC!` for an uninvoked lambda), while the
+lambda remains invocable through the cell reference
+([lambda.md](lambda.md) section 4). `isLambda(value)` tests an
+`EvalValue` for the lambda kind. `evaluateFormula` likewise
+reports a lambda result as `#CALC!`.
+
 ## 2. Workbook
 
 ```ts
@@ -64,6 +74,7 @@ class Workbook {
   getRowHeight(sheet: string, row: number): number | undefined;
 
   defineName(name: string, value: CellInput | EvalValue): void;
+  defineLambda(name: string, formula: string): void;
   resolveName(name: string): EvalValue | undefined;
 
   addTable(sheet: string, name: string, ref: string, options?: AddTableOptions): TableInfo;
@@ -93,6 +104,17 @@ errors do not throw.
 
 `evaluateFormula` evaluates formula text in the context of a sheet
 without storing it. The formula cell for relative references is A1.
+
+`defineName` stores a value under a workbook-scope name;
+`resolveName` reads it back. `defineLambda(name, formula)`
+defines a name holding a lambda from `LAMBDA` formula text (with
+or without a leading `=`), for example
+`defineLambda("FACTORIAL", "LAMBDA(n, IF(n<=1, 1, n*FACTORIAL(n-1)))")`.
+The lambda may call itself by name. Formulas invoke it as
+`FACTORIAL(6)`. `defineLambda` throws when the formula does not
+evaluate to a lambda. `defineName` also accepts a `LambdaValue`
+directly; `MAX_LAMBDA_DEPTH` (256) bounds nested lambda
+invocations ([lambda.md](lambda.md) section 5).
 
 `snapshot()` returns a write-oriented view of the workbook: every
 stored cell with its formula, current value, and number format, plus
@@ -216,6 +238,7 @@ limitations are specified in [xlsx.md](xlsx.md).
 | ------------------------------------------ | ---------------------------------------------------- |
 | [formula-language.md](formula-language.md) | Formula grammar, references, operators, coercion     |
 | [dynamic-arrays.md](dynamic-arrays.md)     | Spilling, obstruction, broadcasting, array functions |
+| [lambda.md](lambda.md)                     | LET, LAMBDA, and higher-order functions              |
 | [functions.md](functions.md)               | Function catalog by category                         |
 | [tables.md](tables.md)                     | Excel Tables and structured references               |
 | [xlsx.md](xlsx.md)                         | XLSX reader and writer                               |

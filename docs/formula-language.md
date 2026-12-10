@@ -187,6 +187,26 @@ fails to parse yields `#NAME?`. An unknown function name yields
 `#NAME?`. A circular reference yields `#CYCLE!` in every cell of
 the cycle.
 
+### 4.3 Name resolution
+
+A name in a formula resolves in this order:
+
+1. A `LET` binding or `LAMBDA` parameter in scope at that point
+   (innermost binding first). Local bindings shadow everything
+   below.
+2. For a call `NAME(args)`: a registry function of that name,
+   then a defined name holding a lambda, then a cell reference
+   holding a lambda. A defined-name lambda cannot shadow a
+   built-in function name.
+3. For a value read: a defined name, then a table name, then a
+   cell reference of that shape.
+
+`LET` and `LAMBDA` themselves are specified in
+[lambda.md](lambda.md). A `LET` binding holds the evaluated
+value of its binding expression, not a reference to it; a
+binding whose value is a range can still be consumed by
+reference functions (`INDEX`, `OFFSET`, `SUM`) as that range.
+
 ### 4.2 Empty-cell materialization
 
 An empty cell holds the empty value. Reading a range preserves

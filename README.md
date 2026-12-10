@@ -44,7 +44,10 @@ Formulas use Excel syntax: A1 and R1C1 references, ranges, sheet-qualified
 references, 3D sheet-span references (`Jan:Mar!A1`), structured
 references (`Sales[Qty]`), intersection and union reference operators,
 array constants, dynamic arrays with spilling
-and the spill-range operator (`A1#`), and the 157-function library
+and the spill-range operator (`A1#`), `LET` bindings and `LAMBDA`
+function values with the higher-order array functions (`MAP`,
+`REDUCE`, `SCAN`, `BYROW`, `BYCOL`, `MAKEARRAY`), and the
+166-function library
 catalogued in [docs/functions.md](docs/functions.md). Volatile functions
 (INDIRECT, OFFSET, NOW, TODAY, the RAND family) follow the recalculation
 policy specified in [docs/formula-language.md](docs/formula-language.md)
@@ -62,6 +65,7 @@ freeze panes, and custom column widths and row heights.
 | [docs/api.md](docs/api.md)                           | Public API reference                     |
 | [docs/formula-language.md](docs/formula-language.md) | Grammar, references, operators, coercion |
 | [docs/dynamic-arrays.md](docs/dynamic-arrays.md)     | Spilling, obstruction, broadcasting      |
+| [docs/lambda.md](docs/lambda.md)                     | LET, LAMBDA, higher-order functions      |
 | [docs/functions.md](docs/functions.md)               | Function catalog by category             |
 | [docs/tables.md](docs/tables.md)                     | Excel Tables and structured references   |
 | [docs/xlsx.md](docs/xlsx.md)                         | XLSX reader and writer                   |
