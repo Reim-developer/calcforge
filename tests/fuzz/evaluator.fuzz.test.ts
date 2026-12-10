@@ -169,11 +169,15 @@ describe("fuzz: evaluator", () => {
     fc.assert(
       fc.property(
         fc.oneof(
-          fc.integer({ min: 1_000_000, max: 1_000_000_000_000 }).map((n) => `SEQUENCE(${n})`),
+          // Sizes start beyond the 8,388,608-cell cap: the
+          // property exercises cap errors, and a just-under-cap
+          // spill would spend seconds claiming millions of
+          // cells per run.
+          fc.integer({ min: 8_388_609, max: 1_000_000_000_000 }).map((n) => `SEQUENCE(${n})`),
           fc
             .tuple(
-              fc.integer({ min: 1_000, max: 1_000_000 }),
-              fc.integer({ min: 1_000, max: 1_000_000 }),
+              fc.integer({ min: 3_000, max: 1_000_000 }),
+              fc.integer({ min: 3_000, max: 1_000_000 }),
             )
             .map(([r, c]) => `MAKEARRAY(${r},${c},LAMBDA(r,c,1))`),
           fc.integer({ min: 12, max: 40 }).map((k) => {
