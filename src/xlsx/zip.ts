@@ -106,7 +106,7 @@ export function unzip(data: Uint8Array): ZipEntry[] {
       failure = new ZipError("ZIP archive exceeds entry count limit");
       return;
     }
-    if (file.originalSize > MAX_ZIP_ENTRY_BYTES) {
+    if (file.originalSize !== undefined && file.originalSize > MAX_ZIP_ENTRY_BYTES) {
       failure = new ZipError("ZIP entry exceeds decompressed size limit");
       return;
     }

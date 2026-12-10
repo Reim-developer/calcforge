@@ -597,9 +597,13 @@ export class Evaluator {
 
   /** Read rectangles and stack them vertically as one range. */
   private stackRects(rects: readonly ResolvedRef[]): EvalValue {
-    const blocks = rects.map((r) =>
-      this.readRange(r.sheet, r.startRow, r.startCol, r.endRow, r.endCol),
-    );
+    const blocks: RangeValue[] = [];
+    for (const r of rects) {
+      const block = this.readRange(r.sheet, r.startRow, r.startCol, r.endRow, r.endCol);
+      if (block.kind === "error") return block;
+      if (block.kind !== "range") return VALUE_ERR;
+      blocks.push(block);
+    }
     return stackBlocks(blocks);
   }
 
@@ -609,7 +613,10 @@ export class Evaluator {
       const rects = this.resolver.refRects(part, ctx);
       if (!Array.isArray(rects)) return rects;
       for (const r of rects) {
-        blocks.push(this.readRange(r.sheet, r.startRow, r.startCol, r.endRow, r.endCol));
+        const block = this.readRange(r.sheet, r.startRow, r.startCol, r.endRow, r.endCol);
+        if (block.kind === "error") return block;
+        if (block.kind !== "range") return VALUE_ERR;
+        blocks.push(block);
       }
     }
     return stackBlocks(blocks);

@@ -66,14 +66,7 @@ import {
   type TableInfo,
   type TableModel,
 } from "@/engine/tables";
-import {
-  EMPTY,
-  toCellValue,
-  type CellInput,
-  type CellValue,
-  type EvalValue,
-  type RangeValue,
-} from "@/engine/types";
+import { EMPTY, toCellValue, type CellInput, type CellValue, type EvalValue } from "@/engine/types";
 
 export interface WorkbookOptions {
   /** Recalculate volatile functions on every recalculation pass. Default true. */
@@ -665,7 +658,7 @@ export class Workbook implements WorkbookReader {
     startCol: number,
     endRow: number,
     endCol: number,
-  ): RangeValue {
+  ): EvalValue {
     return this.recalc.readRangeValues(sheet, startRow, startCol, endRow, endCol);
   }
 
