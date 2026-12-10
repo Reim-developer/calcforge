@@ -21,6 +21,56 @@
   volatile lambda bodies make callers volatile-affected.
   Specified in docs/lambda.md.
 
+- A property-based fuzz suite (fast-check) now runs with the
+  test suite: parser robustness and AST round-trips, evaluator
+  soundness and incremental-vs-rebuild recalculation
+  consistency over generated workbooks, XLSX reader behavior
+  under mutated and hostile inputs, and XLSX round-trip value
+  preservation and byte determinism.
+
+### Changed
+
+- Circularity is determined from precedents, as in Excel: a
+  cycle through an untaken `IF` branch is still a cycle, cycle
+  membership no longer depends on evaluation order, and an
+  intersection's precedents are its overlap only (an
+  intersection of ranges on different sheets is the constant
+  `#NULL!` with no precedents). Structured references resolve
+  to the rectangle they read for cycle detection, so a
+  totals-row `SUBTOTAL` over a data column is not a cycle.
+  Overlapping spills resolve deterministically: the anchor
+  earlier in row-major order owns shared cells.
+
+### Fixed
+
+- Deeply nested formulas (parentheses, unary operators, array
+  constants, call nesting) overflowed the host stack; nesting
+  and expression depth are now capped and report a parse
+  error. Dependency chains of any length evaluate iteratively
+  instead of overflowing the stack, and recalculation is
+  linear in chain length.
+- Resource bounds: range reads beyond 8,388,608 cells, array
+  constructions beyond the spill cap, and text growth beyond
+  32,767 characters now return cap errors instead of
+  exhausting memory or hanging.
+- The XLSX reader enforces decompressed-size limits (zip
+  bombs fail with a typed error), scans sheet XML in linear
+  time, tolerates invalid entities and malformed cell
+  addresses, and bounds defined-name resolution and layout
+  data. Limits are specified in docs/xlsx.md.
+- Spill and cycle correctness under adversarial shapes:
+  spill cycles through range reads, overlapping spill anchors
+  converging instead of ping-ponging or hanging, dirty
+  propagation reaching anchors inside other spills, dynamic
+  precedents (`INDIRECT`, `OFFSET`) re-evaluating when cycle
+  membership changes, writes into spill-covered cells ending
+  coverage immediately, obstructed spills sustaining no cycle
+  through their own coverage, and spill-cycle anchors
+  round-tripping through XLSX with their covered content
+  intact.
+- An invalid `LET` or `LAMBDA` name reports `#NAME?` instead
+  of being misread as a self-reference cycle.
+
 ## 0.5.0 - 2026-12-10
 
 ### Added

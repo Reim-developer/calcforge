@@ -191,6 +191,13 @@ and a cycle through `INDIRECT` or through a spill's own
 rectangle is a cycle once evaluation traverses it. Cells
 downstream of a cycle read `#CYCLE!` as an ordinary error value.
 
+Resource limits bound hostile inputs. A range read materializes
+at most 8,388,608 cells; a read beyond the cap yields `#VALUE!`.
+Text values are capped at 32,767 characters; an operation
+producing longer text yields `#VALUE!`. Formula nesting is
+capped at 256 levels of syntactic nesting and 1,024 levels of
+expression depth; a formula beyond the cap fails to parse.
+
 ### 4.3 Name resolution
 
 A name in a formula resolves in this order:
