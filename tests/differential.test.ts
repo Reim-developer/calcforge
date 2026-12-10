@@ -1178,6 +1178,12 @@ describe("spec-derived LET/LAMBDA cases (Excel semantics)", () => {
     expect(val(wb, "D2")).toBe("#VALUE!");
     wb.setFormula("Sheet1", "D3", "LET(1x,5,1x)");
     expect(val(wb, "D3")).toBe("#NAME?");
+    wb.setFormula("Sheet1", "D4", "LET(C,5,C)");
+    expect(val(wb, "D4")).toBe("#NAME?");
+    wb.setFormula("Sheet1", "D5", "LET(RC,5,RC)");
+    expect(val(wb, "D5")).toBe("#NAME?");
+    wb.setFormula("Sheet1", "D6", "LAMBDA(R,R+1)(5)");
+    expect(val(wb, "D6")).toBe("#NAME?");
   });
 
   it("LET names shadow defined names and functions", () => {

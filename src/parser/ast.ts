@@ -3,7 +3,7 @@
  * Copyright 2026 Scheherazade
  * SPDX-License-Identifier: Apache-2.0
  */
-import { parseA1, parseR1C1, type CellCoord, type RangeCoord } from "@/parser/address";
+import { isR1C1, parseA1, parseR1C1, type CellCoord, type RangeCoord } from "@/parser/address";
 import { sharedInterner } from "@/parser/interner";
 import type { CellValue } from "@/engine/types";
 
@@ -105,10 +105,23 @@ export interface LetShape {
 }
 
 /**
+ * Whether a LET/LAMBDA name follows Excel's naming rules: a name
+ * token that is not confusable with a cell reference (A1-style,
+ * R1C1-style, or the single letters R and C).
+ */
+export function isValidLocalName(name: string): boolean {
+  if (!/^[A-Za-z_\\][A-Za-z0-9_.]*$/.test(name)) return false;
+  if (/^[RC]$/i.test(name)) return false;
+  if (isR1C1(name)) return false;
+  if (parseA1(name)) return false;
+  return true;
+}
+
+/**
  * Interpret LET arguments. Returns undefined when the argument count
  * is wrong (fewer than three, or even); a binding whose name node is
- * not a plain name is kept with an empty name so evaluation can
- * report #NAME? for it.
+ * not a plain valid name is kept with an empty name so evaluation
+ * can report #NAME? for it.
  */
 export function letShape(args: readonly Node[]): LetShape | undefined {
   if (args.length < 3 || args.length % 2 === 0) return undefined;
@@ -117,7 +130,9 @@ export function letShape(args: readonly Node[]): LetShape | undefined {
     const nameNode = args[i];
     const value = args[i + 1];
     if (!nameNode || !value) return undefined;
-    bindings.push({ name: nameNode.type === "name" ? nameNode.name : "", value });
+    const name =
+      nameNode.type === "name" && isValidLocalName(nameNode.name) ? nameNode.name : "";
+    bindings.push({ name, value });
   }
   const body = args[args.length - 1];
   if (!body) return undefined;
@@ -150,14 +165,15 @@ export function lambdaShape(args: readonly Node[]): LambdaShape | undefined {
   for (let i = 0; i + 1 < args.length; i += 1) {
     const node = args[i];
     if (!node) return undefined;
-    if (node.type === "name") {
+    if (node.type === "name" && isValidLocalName(node.name)) {
       params.push({ name: node.name, optional: false });
     } else if (
       node.type === "structuredref" &&
       node.table === undefined &&
       node.specifiers.length === 0 &&
       node.columnFrom !== undefined &&
-      node.columnTo === undefined
+      node.columnTo === undefined &&
+      isValidLocalName(node.columnFrom)
     ) {
       params.push({ name: node.columnFrom, optional: true });
     } else {
