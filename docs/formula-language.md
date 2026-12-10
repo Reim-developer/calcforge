@@ -187,6 +187,34 @@ fails to parse yields `#NAME?`. An unknown function name yields
 `#NAME?`. A circular reference yields `#CYCLE!` in every cell of
 the cycle.
 
+### 4.2 Empty-cell materialization
+
+An empty cell holds the empty value. Reading a range preserves
+emptiness: aggregates ignore empty elements, and blank-counting
+functions (COUNTBLANK, COUNTA) observe them. A single-cell
+reference dereferenced to a scalar follows the coercion rules of
+section 5: arithmetic treats it as 0, concatenation as `""`, and
+comparison adopts the other operand's kind, so `A1=0`, `A1=""`,
+and `A1=FALSE` are all TRUE when A1 is empty.
+
+Materialization applies where a value is stored:
+
+1. A formula whose scalar result is the empty value stores the
+   number 0. `=A1` over an empty A1 therefore holds 0, and
+   downstream references observe 0 (COUNT over the result cell
+   counts it; ISBLANK over it is FALSE).
+2. A spilled array stores 0 in positions whose source element is
+   empty. `=A1:A3` spilled over a blank A2 shows 0 in the middle
+   cell.
+3. The referenced empty cell itself remains empty: `getValue`
+   reports the empty value for it, ISBLANK over it is TRUE, and
+   ISNUMBER over it is FALSE.
+4. An empty string result (`=""`) is text, not empty; it never
+   materializes to 0.
+
+INDEX and INDIRECT results follow the same rule: a scalar result
+that resolves to an empty cell stores 0.
+
 ### 4.1 Volatile functions and recalculation
 
 A volatile function returns a value that can change without any

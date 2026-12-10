@@ -186,6 +186,14 @@ const KNOWN_DIVERGENCES: Record<string, Divergence> = {
     classification: "oracle: LibreOffice union-intersection is #VALUE!; Excel distributes",
     expected: "7",
   },
+  // LibreOffice keeps a formula result that references an empty cell
+  // typed as empty (ISNUMBER is FALSE, COUNT still counts it); Excel
+  // materializes the result to the number 0.
+  "emptyref:Sheet1!B13": {
+    classification:
+      "oracle: LibreOffice ISNUMBER over an empty-reference result is FALSE; Excel materializes 0",
+    expected: "TRUE",
+  },
 };
 
 function valuesMatch(actual: CellValue, expected: CellValue): boolean {

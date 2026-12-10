@@ -310,6 +310,27 @@ WORKBOOKS: dict[str, dict[str, dict[str, object]]] = {
             "D13": '=INDIRECT("A"&2)',
             "D14": "=SUM(OFFSET(B3,-2,-1,2,2))",
             "D15": '=INDIRECT("A"&ROW()-14)',
+            # INDIRECT to an empty cell materializes 0 (restored case:
+            # dropped in 0.4.0 when calcforge returned the empty value).
+            "D16": '=INDIRECT("A"&ROW()+100)',
+        },
+    },
+    # Empty-cell reference materialization: a scalar reference to a
+    # blank cell stores 0; range reads preserve emptiness.
+    "emptyref": {
+        "Sheet1": {
+            "A1": 5, "A3": 7,
+            "B1": "=A2", "B2": "=A2=0", "B3": '=A2=""', "B4": "=A2=FALSE",
+            "B5": '=A2&"x"', "B6": "=A2+1", "B7": "=SUM(A1:A3)",
+            "B8": "=COUNT(A1:A3)", "B9": "=COUNTBLANK(A1:A3)",
+            "B10": "=INDEX(A1:A3,2)", "B11": "=COUNT(B1)",
+            "B12": "=ISBLANK(B1)", "B13": "=ISNUMBER(B1)",
+            "B14": "=TYPE(A2)", "B15": "=ISBLANK(A2)", "B16": "=ISNUMBER(A2)",
+            "B17": "=AVERAGE(A2)", "B18": "=COUNTA(A2)", "B19": "=SUM(A2)",
+            "B20": '=IF(TRUE,A2,1)', "B21": '=INDIRECT("A2")',
+            "D1": ("array", "D1:D3", "=A1:A3"),
+            "D5": "=COUNT(D1:D3)", "D6": "=COUNTBLANK(D1:D3)",
+            "E1": '=""', "E2": "=E1", "E3": "=COUNT(E1)", "E4": "=COUNTA(E1)",
         },
     },
     # Intersection (space) and union (comma in parentheses) reference

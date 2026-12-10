@@ -1121,6 +1121,11 @@ export class Workbook implements WorkbookReader {
       rec.spillAttempt = undefined;
       let value = scalarize(result, rec.row, rec.col);
       if (inCycle) value = CYCLE_ERR;
+      // Empty-cell materialization: a formula whose scalar result is
+      // the empty value stores 0, matching Excel (=A1 over a blank
+      // cell displays 0). Range reads keep emptiness; only the
+      // stored formula result materializes.
+      if (value.kind === "empty") value = num(0);
       rec.cached = value;
       rec.dirty = false;
       this.dirtyRectDependents(rec, [oldRect]);
@@ -1492,7 +1497,10 @@ export class Workbook implements WorkbookReader {
       this.nowFn,
       this.randomFn,
     );
-    return scalarize(this.evaluator.evaluate(ast, ctx), origin.row, origin.col);
+    const value = scalarize(this.evaluator.evaluate(ast, ctx), origin.row, origin.col);
+    // Same materialization as a stored formula result: an empty
+    // scalar result is 0.
+    return value.kind === "empty" ? num(0) : value;
   }
 
   get functions(): FunctionRegistry {

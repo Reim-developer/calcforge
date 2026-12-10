@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Empty-cell references materialize as Excel does: a formula whose
+  scalar result is the empty value now stores 0 (`=A1` over a blank
+  cell holds 0, and downstream references observe 0). Previously
+  the empty value was stored, so COUNT over such a result cell
+  reported 0 and ISBLANK reported TRUE. Range reads still preserve
+  emptiness for aggregates and blank-counting functions; spilled
+  blanks already materialized to 0.
+
 ## 0.4.0 - 2026-12-10
 
 ### Added
