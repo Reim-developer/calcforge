@@ -14,12 +14,14 @@
 import { unzip } from "@/xlsx/zip";
 import { builtinFormatCode } from "@/xlsx/formats";
 import { stripFuturePrefixes } from "@/xlsx/futurefn";
+import { MAX_COL, MAX_ROW } from "@/parser/address";
 import {
   bool,
   EMPTY,
   err,
   isErrorCode,
   makeRange,
+  MAX_MATERIALIZED_CELLS,
   num,
   str,
   type CellValue,
@@ -79,22 +81,88 @@ export interface XlsxTable {
 }
 
 function decodeXml(text: string): string {
+  const codePoint = (n: number): string =>
+    Number.isInteger(n) && n >= 0 && n <= 0x10ffff && !(n >= 0xd800 && n <= 0xdfff)
+      ? String.fromCodePoint(n)
+      : "\uFFFD";
   return text
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
     .replace(/&quot;/g, '"')
     .replace(/&apos;/g, "'")
-    .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex: string) =>
-      String.fromCodePoint(Number.parseInt(hex, 16)),
-    )
-    .replace(/&#(\d+);/g, (_m, dec: string) => String.fromCodePoint(Number.parseInt(dec, 10)))
+    .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex: string) => codePoint(Number.parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_m, dec: string) => codePoint(Number.parseInt(dec, 10)))
     .replace(/&amp;/g, "&");
 }
 
+const attrRes = new Map<string, RegExp>();
+
 function attr(tag: string, name: string): string | undefined {
-  const re = new RegExp(`${name}="([^"]*)"`);
+  let re = attrRes.get(name);
+  if (!re) {
+    re = new RegExp(`${name}="([^"]*)"`);
+    attrRes.set(name, re);
+  }
   const m = re.exec(tag);
   return m ? decodeXml(m[1] ?? "") : undefined;
+}
+
+/** One XML element: its attribute text and inner XML. */
+interface XmlElement {
+  readonly attrs: string;
+  readonly inner: string;
+}
+
+/**
+ * Yield every element with the given name in document order.
+ *
+ * The scan is linear: each search resumes where the previous
+ * element ended, and an unterminated tag or element ends the
+ * scan. A regular-expression element loop backtracks
+ * quadratically on hostile input (a sheet of repeated "<c "
+ * fragments); this scanner does not. Attribute values containing
+ * ">" and same-name nesting follow the same first-close rule a
+ * non-greedy regex would apply.
+ */
+function* elements(xml: string, name: string): Generator<XmlElement> {
+  const open = `<${name}`;
+  const close = `</${name}>`;
+  let pos = 0;
+  while (pos < xml.length) {
+    const start = xml.indexOf(open, pos);
+    if (start < 0) return;
+    const after = start + open.length;
+    const boundary = xml[after];
+    if (
+      boundary !== ">" &&
+      boundary !== "/" &&
+      boundary !== " " &&
+      boundary !== "\t" &&
+      boundary !== "\n" &&
+      boundary !== "\r"
+    ) {
+      pos = after;
+      continue;
+    }
+    const tagEnd = xml.indexOf(">", after);
+    if (tagEnd < 0) return;
+    const attrs = xml.slice(after, tagEnd);
+    if (attrs.endsWith("/")) {
+      yield { attrs, inner: "" };
+      pos = tagEnd + 1;
+      continue;
+    }
+    const closeAt = xml.indexOf(close, tagEnd + 1);
+    if (closeAt < 0) return;
+    yield { attrs, inner: xml.slice(tagEnd + 1, closeAt) };
+    pos = closeAt + close.length;
+  }
+}
+
+/** The first element with the given name, if any. */
+function firstElement(xml: string, name: string): XmlElement | undefined {
+  for (const el of elements(xml, name)) return el;
+  return undefined;
 }
 
 function errorFromText(text: string): CellValue {
@@ -126,14 +194,9 @@ export function readXlsx(data: Uint8Array): XlsxWorkbookData {
   const sharedStrings: string[] = [];
   const ssXml = getText("xl/sharedStrings.xml");
   if (ssXml) {
-    const siRe = /<si>([\s\S]*?)<\/si>/g;
-    let m: RegExpExecArray | null;
-    while ((m = siRe.exec(ssXml)) !== null) {
-      const inner = m[1] ?? "";
+    for (const si of elements(ssXml, "si")) {
       const parts: string[] = [];
-      const tRe = /<t[^>]*>([\s\S]*?)<\/t>/g;
-      let tm: RegExpExecArray | null;
-      while ((tm = tRe.exec(inner)) !== null) parts.push(decodeXml(tm[1] ?? ""));
+      for (const t of elements(si.inner, "t")) parts.push(decodeXml(t.inner));
       sharedStrings.push(parts.join(""));
     }
   }
@@ -143,19 +206,15 @@ export function readXlsx(data: Uint8Array): XlsxWorkbookData {
   const stylesXml = getText("xl/styles.xml");
   if (stylesXml) {
     const customFormats = new Map<number, string>();
-    const numFmtRe = /<numFmt\s+([^>]*?)\/>/g;
-    let nm: RegExpExecArray | null;
-    while ((nm = numFmtRe.exec(stylesXml)) !== null) {
-      const id = Number.parseInt(attr(nm[1] ?? "", "numFmtId") ?? "", 10);
-      const code = attr(nm[1] ?? "", "formatCode");
+    for (const numFmt of elements(stylesXml, "numFmt")) {
+      const id = Number.parseInt(attr(numFmt.attrs, "numFmtId") ?? "", 10);
+      const code = attr(numFmt.attrs, "formatCode");
       if (Number.isFinite(id) && code !== undefined) customFormats.set(id, code);
     }
-    const xfsMatch = /<cellXfs[^>]*>([\s\S]*?)<\/cellXfs>/.exec(stylesXml);
-    if (xfsMatch) {
-      const xfRe = /<xf\s+([^>]*?)(?:\/>|>[\s\S]*?<\/xf>)/g;
-      let xm: RegExpExecArray | null;
-      while ((xm = xfRe.exec(xfsMatch[1] ?? "")) !== null) {
-        const fmtId = Number.parseInt(attr(xm[1] ?? "", "numFmtId") ?? "0", 10);
+    const xfs = firstElement(stylesXml, "cellXfs");
+    if (xfs) {
+      for (const xf of elements(xfs.inner, "xf")) {
+        const fmtId = Number.parseInt(attr(xf.attrs, "numFmtId") ?? "0", 10);
         const code = customFormats.get(fmtId) ?? builtinFormatCode(fmtId);
         formatByStyle.push(code === "General" ? undefined : code);
       }
@@ -165,12 +224,10 @@ export function readXlsx(data: Uint8Array): XlsxWorkbookData {
   // Defined names (raw definition text; resolved at load).
   const definedNames: { name: string; text: string }[] = [];
   const workbookXmlForNames = getText("xl/workbook.xml") ?? "";
-  const dnRe = /<definedName\s+([^>]*?)>([\s\S]*?)<\/definedName>/g;
-  let dm: RegExpExecArray | null;
-  while ((dm = dnRe.exec(workbookXmlForNames)) !== null) {
-    const dnName = attr(dm[1] ?? "", "name");
+  for (const dn of elements(workbookXmlForNames, "definedName")) {
+    const dnName = attr(dn.attrs, "name");
     if (dnName && !dnName.startsWith("_xlnm.")) {
-      definedNames.push({ name: dnName, text: decodeXml((dm[2] ?? "").trim()) });
+      definedNames.push({ name: dnName, text: decodeXml(dn.inner.trim()) });
     }
   }
 
@@ -178,12 +235,9 @@ export function readXlsx(data: Uint8Array): XlsxWorkbookData {
   const workbookXml = workbookXmlForNames;
   const relsXml = getText("xl/_rels/workbook.xml.rels") ?? "";
   const relTargets = new Map<string, string>();
-  const relRe = /<Relationship\s+([^>]*?)\/>/g;
-  let rm: RegExpExecArray | null;
-  while ((rm = relRe.exec(relsXml)) !== null) {
-    const tag = rm[1] ?? "";
-    const id = attr(tag, "Id");
-    const target = attr(tag, "Target");
+  for (const rel of elements(relsXml, "Relationship")) {
+    const id = attr(rel.attrs, "Id");
+    const target = attr(rel.attrs, "Target");
     if (id && target) relTargets.set(id, target);
   }
 
@@ -192,10 +246,8 @@ export function readXlsx(data: Uint8Array): XlsxWorkbookData {
     path: string;
   }
   const sheetInfos: SheetInfo[] = [];
-  const sheetRe = /<sheet\s+([^>]*?)\/>/g;
-  let sm: RegExpExecArray | null;
-  while ((sm = sheetRe.exec(workbookXml)) !== null) {
-    const tag = sm[1] ?? "";
+  for (const sheetEl of elements(workbookXml, "sheet")) {
+    const tag = sheetEl.attrs;
     const name = attr(tag, "name") ?? "Sheet";
     const rid = attr(tag, "r:id");
     let target = rid ? relTargets.get(rid) : undefined;
@@ -211,26 +263,23 @@ export function readXlsx(data: Uint8Array): XlsxWorkbookData {
   for (const info of sheetInfos) {
     const xml = getText(info.path);
     if (!xml) continue;
-    const cellRe = /<c\s+([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g;
-    let cm: RegExpExecArray | null;
-    while ((cm = cellRe.exec(xml)) !== null) {
-      const tag = cm[1] ?? "";
-      const inner = cm[2] ?? "";
+    for (const cellEl of elements(xml, "c")) {
+      const tag = cellEl.attrs;
+      const inner = cellEl.inner;
       const address = attr(tag, "r");
       if (!address) continue;
       const type = attr(tag, "t");
-      const formulaMatch = /<f([^>]*)>([\s\S]*?)<\/f>/.exec(inner);
-      const formula = formulaMatch
-        ? stripFuturePrefixes(decodeXml(formulaMatch[2] ?? ""))
-        : undefined;
-      const fTag = formulaMatch?.[1] ?? "";
+      const fEl = firstElement(inner, "f");
+      const formula =
+        fEl && fEl.inner !== "" ? stripFuturePrefixes(decodeXml(fEl.inner)) : undefined;
+      const fTag = fEl?.attrs ?? "";
       const arrayRef = attr(fTag, "t") === "array" ? attr(fTag, "ref") : undefined;
-      const valueMatch = /<v>([\s\S]*?)<\/v>/.exec(inner);
-      const rawValue = valueMatch ? decodeXml(valueMatch[1] ?? "") : undefined;
+      const vEl = firstElement(inner, "v");
+      const rawValue = vEl ? decodeXml(vEl.inner) : undefined;
       let cached: CellValue = EMPTY;
       if (type === "inlineStr") {
-        const tMatch = /<t[^>]*>([\s\S]*?)<\/t>/.exec(inner);
-        cached = str(tMatch ? decodeXml(tMatch[1] ?? "") : "");
+        const tEl = firstElement(inner, "t");
+        cached = str(tEl ? decodeXml(tEl.inner) : "");
       } else if (rawValue !== undefined) {
         switch (type) {
           case "s": {
@@ -269,18 +318,13 @@ export function readXlsx(data: Uint8Array): XlsxWorkbookData {
     const relsPath = info.path.replace(/^(.*\/)([^/]+)$/, "$1_rels/$2.rels");
     const sheetRelsXml = getText(relsPath) ?? "";
     const sheetRels = new Map<string, string>();
-    let srm: RegExpExecArray | null;
-    const sheetRelRe = /<Relationship\s+([^>]*?)\/>/g;
-    while ((srm = sheetRelRe.exec(sheetRelsXml)) !== null) {
-      const tag = srm[1] ?? "";
-      const id = attr(tag, "Id");
-      const target = attr(tag, "Target");
+    for (const rel of elements(sheetRelsXml, "Relationship")) {
+      const id = attr(rel.attrs, "Id");
+      const target = attr(rel.attrs, "Target");
       if (id && target) sheetRels.set(id, target);
     }
-    const partRe = /<tablePart\s+([^>]*?)\/>/g;
-    let pm: RegExpExecArray | null;
-    while ((pm = partRe.exec(xml)) !== null) {
-      const rid = attr(pm[1] ?? "", "r:id");
+    for (const part of elements(xml, "tablePart")) {
+      const rid = attr(part.attrs, "r:id");
       const target = rid ? sheetRels.get(rid) : undefined;
       if (!target) continue;
       const tablePath = resolvePartPath(info.path, target);
@@ -304,16 +348,18 @@ function truthyAttr(value: string | undefined): boolean {
   return value === "1" || value?.toLowerCase() === "true";
 }
 
+/** Maximum merges read from one sheet; further merges are ignored. */
+const MAX_MERGES_PER_SHEET = 50_000;
+
 function parseSheetLayout(sheet: string, xml: string): XlsxSheetLayout {
   const merges: string[] = [];
-  const mergeRe = /<mergeCell\s+([^>]*?)\/>/g;
-  let mm: RegExpExecArray | null;
-  while ((mm = mergeRe.exec(xml)) !== null) {
-    const ref = attr(mm[1] ?? "", "ref");
+  for (const mergeEl of elements(xml, "mergeCell")) {
+    if (merges.length >= MAX_MERGES_PER_SHEET) break;
+    const ref = attr(mergeEl.attrs, "ref");
     if (ref) merges.push(ref.replace(/\$/g, ""));
   }
   let frozenPanes: string | undefined;
-  const paneTag = /<pane\s+([^>]*?)\/>/.exec(xml)?.[1];
+  const paneTag = firstElement(xml, "pane")?.attrs;
   if (paneTag && attr(paneTag, "state") === "frozen") {
     const topLeft = attr(paneTag, "topLeftCell");
     if (topLeft) {
@@ -326,11 +372,9 @@ function parseSheetLayout(sheet: string, xml: string): XlsxSheetLayout {
       }
     }
   }
-  const columnWidths: { column: number; width: number }[] = [];
-  const colRe = /<col\s+([^>]*?)\/>/g;
-  let cm: RegExpExecArray | null;
-  while ((cm = colRe.exec(xml)) !== null) {
-    const tag = cm[1] ?? "";
+  const widthByColumn = new Map<number, number>();
+  for (const colEl of elements(xml, "col")) {
+    const tag = colEl.attrs;
     const width = Number(attr(tag, "width"));
     const customWidth = attr(tag, "customWidth");
     if (!Number.isFinite(width) || width <= 0) continue;
@@ -340,21 +384,21 @@ function parseSheetLayout(sheet: string, xml: string): XlsxSheetLayout {
     if (!Number.isFinite(min) || !Number.isFinite(max)) continue;
     const end = Math.min(max, 16384);
     for (let c = Math.max(min, 1); c <= end; c += 1) {
-      columnWidths.push({ column: c, width });
+      widthByColumn.set(c, width);
     }
   }
-  const rowHeights: { row: number; height: number }[] = [];
-  const rowRe = /<row\s+([^>]*?)(?:\/>|>)/g;
-  let rm: RegExpExecArray | null;
-  while ((rm = rowRe.exec(xml)) !== null) {
-    const tag = rm[1] ?? "";
+  const columnWidths = [...widthByColumn].map(([column, width]) => ({ column, width }));
+  const heightByRow = new Map<number, number>();
+  for (const rowEl of elements(xml, "row")) {
+    const tag = rowEl.attrs;
     if (!truthyAttr(attr(tag, "customHeight"))) continue;
     const row = Number.parseInt(attr(tag, "r") ?? "", 10);
     const height = Number(attr(tag, "ht"));
     if (Number.isFinite(row) && Number.isFinite(height) && height >= 0) {
-      rowHeights.push({ row, height });
+      heightByRow.set(row, height);
     }
   }
+  const rowHeights = [...heightByRow].map(([row, height]) => ({ row, height }));
   return { sheet, merges, frozenPanes, columnWidths, rowHeights };
 }
 
@@ -372,22 +416,19 @@ function resolvePartPath(fromPart: string, target: string): string {
 }
 
 function parseTableXml(sheet: string, xml: string): XlsxTable | undefined {
-  const tableTag = /<table\s+([^>]*?)>/.exec(xml)?.[1] ?? "";
+  const tableTag = firstElement(xml, "table")?.attrs ?? "";
   const name = attr(tableTag, "displayName") ?? attr(tableTag, "name");
   const ref = attr(tableTag, "ref");
   if (!name || !ref) return undefined;
   const headerRowCount = Number.parseInt(attr(tableTag, "headerRowCount") ?? "1", 10);
   const totalsRowCount = Number.parseInt(attr(tableTag, "totalsRowCount") ?? "0", 10);
   const columns: { name: string; totalsFunction: string | undefined }[] = [];
-  const colRe = /<tableColumn\s+([^>]*?)(?:\/>|>[\s\S]*?<\/tableColumn>)/g;
-  let cm: RegExpExecArray | null;
-  while ((cm = colRe.exec(xml)) !== null) {
-    const tag = cm[1] ?? "";
-    const colName = attr(tag, "name");
+  for (const colEl of elements(xml, "tableColumn")) {
+    const colName = attr(colEl.attrs, "name");
     if (!colName) continue;
-    columns.push({ name: colName, totalsFunction: attr(tag, "totalsRowFunction") });
+    columns.push({ name: colName, totalsFunction: attr(colEl.attrs, "totalsRowFunction") });
   }
-  const styleTag = /<tableStyleInfo\s+([^>]*?)\/>/.exec(xml)?.[1] ?? "";
+  const styleTag = firstElement(xml, "tableStyleInfo")?.attrs ?? "";
   return {
     sheet,
     name,
@@ -505,7 +546,11 @@ export function workbookFromXlsx(data: Uint8Array, options: WorkbookOptions = {}
   return wb;
 }
 
-function resolveDefinedName(wb: Workbook, text: string): EvalValue | undefined {
+/** Maximum nesting of array constants in a defined name. */
+const MAX_DEFINED_NAME_DEPTH = 32;
+
+function resolveDefinedName(wb: Workbook, text: string, depth = 0): EvalValue | undefined {
+  if (depth > MAX_DEFINED_NAME_DEPTH) return undefined;
   const trimmed = text.trim();
   if (trimmed === "") return undefined;
   if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
@@ -518,13 +563,18 @@ function resolveDefinedName(wb: Workbook, text: string): EvalValue | undefined {
   if (Number.isFinite(asNumber) && /^[+-]?[0-9]/.test(trimmed)) return num(asNumber);
   if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
     const rows = trimmed.slice(1, -1).split(";");
+    const rowParts = rows.map((rowText) => rowText.split(","));
+    const cols = Math.max(0, ...rowParts.map((parts) => parts.length));
+    if (rows.length * cols > MAX_MATERIALIZED_CELLS) return undefined;
     const values: CellValue[] = [];
-    let cols = 0;
-    for (const rowText of rows) {
-      const parts = rowText.split(",");
-      cols = Math.max(cols, parts.length);
-      for (const part of parts) {
-        const v = resolveDefinedName(wb, part.trim());
+    for (const parts of rowParts) {
+      for (let c = 0; c < cols; c += 1) {
+        const part = parts[c];
+        if (part === undefined) {
+          values.push(EMPTY);
+          continue;
+        }
+        const v = resolveDefinedName(wb, part.trim(), depth + 1);
         values.push(v !== undefined && v.kind !== "range" && v.kind !== "lambda" ? v : EMPTY);
       }
     }
@@ -572,6 +622,11 @@ function coveredByArrayRefs(cells: readonly XlsxCell[]): Set<string> {
     if (!cell.arrayRef) continue;
     const range = parseRefRange(cell.arrayRef);
     if (!range) continue;
+    // A range beyond the materialization cap cannot spill; skip
+    // covered-marking instead of iterating billions of addresses.
+    if ((range.r2 - range.r1 + 1) * (range.c2 - range.c1 + 1) > MAX_MATERIALIZED_CELLS) {
+      continue;
+    }
     for (let r = range.r1; r <= range.r2; r += 1) {
       for (let c = range.c1; c <= range.c2; c += 1) {
         const address = `${columnName(c)}${r}`;
@@ -596,6 +651,8 @@ function parseRefRange(
   const r1 = Number.parseInt(m[2] ?? "1", 10);
   const c2 = m[3] ? col(m[3]) : c1;
   const r2 = m[4] ? Number.parseInt(m[4], 10) : r1;
+  if (r1 < 1 || r2 < 1 || r1 > MAX_ROW || r2 > MAX_ROW) return undefined;
+  if (c1 < 1 || c2 < 1 || c1 > MAX_COL || c2 > MAX_COL) return undefined;
   return { r1: Math.min(r1, r2), c1: Math.min(c1, c2), r2: Math.max(r1, r2), c2: Math.max(c1, c2) };
 }
 

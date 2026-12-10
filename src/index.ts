@@ -99,7 +99,7 @@ export {
   type XlsxTable,
   type XlsxWorkbookData,
 } from "@/xlsx/xlsx";
-export { ZipError } from "@/xlsx/zip";
+export { MAX_ZIP_ENTRIES, MAX_ZIP_ENTRY_BYTES, MAX_ZIP_TOTAL_BYTES, ZipError } from "@/xlsx/zip";
 export { workbookToXlsx } from "@/xlsx/write";
 export { Sheet } from "@/engine/sheet";
 export type { SheetSnapshot, SnapshotCell, WorkbookSnapshot } from "@/engine/workbook";

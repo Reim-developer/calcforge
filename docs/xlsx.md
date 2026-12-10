@@ -132,3 +132,21 @@ The following are not modeled and do not round-trip:
 - Formulas that fail to parse write with a `#NAME?` cached value.
 - Reference-form defined names import as values (section 1) and
   write back as literal definitions.
+
+## 6. Input limits
+
+The reader bounds hostile input; exceeding a limit fails with
+`ZipError` or skips the offending construct, never with an
+unbounded allocation:
+
+| Limit                               | Value   |
+| ----------------------------------- | ------- |
+| ZIP entries per archive             | 4,096   |
+| Decompressed size per ZIP entry     | 128 MiB |
+| Total decompressed size per archive | 256 MiB |
+| Merges read per sheet               | 50,000  |
+
+Invalid numeric character references in XML decode to the
+Unicode replacement character. Array-formula ranges beyond the
+engine's materialization cap (8,388,608 cells) do not mark
+covered cells.
