@@ -55,6 +55,7 @@ import { logicalFunctions } from "@/functions/logical";
 import { lookupFunctions } from "@/functions/lookup";
 import { mathFunctions } from "@/functions/math";
 import { FunctionRegistry } from "@/functions/registry";
+import { lambdaFunctions } from "@/functions/lambda";
 import { statisticalFunctions } from "@/functions/statistical";
 import { textFunctions } from "@/functions/text";
 import { parseFormula } from "@/parser/parser";
@@ -733,7 +734,8 @@ export function defaultRegistry(): FunctionRegistry {
     .registerAll(statisticalFunctions)
     .registerAll(datetimeFunctions)
     .registerAll(infoFunctions)
-    .registerAll(arrayFunctions);
+    .registerAll(arrayFunctions)
+    .registerAll(lambdaFunctions);
 }
 
 /** Typed workbook builder: sheet names are tracked at the type level. */
