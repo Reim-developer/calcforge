@@ -29,8 +29,9 @@ import {
   toNumber,
   toText,
 } from "@/engine/coercion";
-import type { Node, Precedents } from "@/parser/ast";
+import type { LambdaParam, Node, Precedents } from "@/parser/ast";
 import { sharedInterner } from "@/parser/interner";
+import type { Environment, LambdaValue } from "@/engine/environment";
 import {
   asRange,
   EMPTY,
@@ -111,6 +112,22 @@ export interface EvalContext {
    * contexts may omit it.
    */
   readonly noteDynamicPrecedents?: (precedents: Precedents) => void;
+  /** Lexical environment in force (LET/LAMBDA bindings). */
+  readonly env?: Environment;
+  /** Evaluate a node under a given lexical environment. */
+  readonly evaluateIn?: (node: Node, env: Environment) => EvalValue;
+  /**
+   * Invoke a lambda with evaluated arguments; an undefined argument
+   * is an omitted argument (binds an optional parameter as omitted).
+   */
+  readonly invokeLambda?: (
+    lambda: LambdaValue,
+    args: readonly (EvalValue | undefined)[],
+  ) => EvalValue;
+  /** Create a lambda value capturing the current environment. */
+  readonly makeLambda?: (params: readonly LambdaParam[], body: Node) => LambdaValue;
+  /** Current lambda invocation nesting depth. */
+  readonly callDepth?: number;
 }
 
 export interface FunctionDef {

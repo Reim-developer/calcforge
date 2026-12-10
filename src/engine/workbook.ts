@@ -415,6 +415,7 @@ export class Workbook implements WorkbookReader {
     const oldRect = rec.spill ?? rec.spillAttempt;
     this.spills.teardownSpill(rec);
     rec.spillAttempt = undefined;
+    rec.cachedLambda = undefined;
     rec.spillCycle = false;
     rec.formula = undefined;
     rec.ast = undefined;
@@ -444,6 +445,7 @@ export class Workbook implements WorkbookReader {
     const oldRect = rec.spill ?? rec.spillAttempt;
     this.spills.teardownSpill(rec);
     rec.spillAttempt = undefined;
+    rec.cachedLambda = undefined;
     rec.spillCycle = false;
     const body = formula.startsWith("=") ? formula.slice(1) : formula;
     rec.formula = body;
@@ -643,6 +645,10 @@ export class Workbook implements WorkbookReader {
 
   getCellValue(sheet: string, r: number, c: number): CellValue {
     return this.recalc.getCellValue(sheet, r, c);
+  }
+
+  getCellEvalValue(sheet: string, r: number, c: number): EvalValue {
+    return this.recalc.getCellEvalValue(sheet, r, c);
   }
 
   getSpillRange(sheet: string, r: number, c: number): EvalValue {

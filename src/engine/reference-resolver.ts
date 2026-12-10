@@ -17,6 +17,7 @@ import { MAX_COL, MAX_ROW, normalizeRange } from "@/parser/address";
 import { collectPrecedents, type Node, type StructuredSpecifier } from "@/parser/ast";
 import { parseFormula } from "@/parser/parser";
 import { scalarize, toBoolean, toNumber, toText } from "@/engine/coercion";
+import { isOmitted } from "@/engine/environment";
 import type { EvalContext } from "@/functions/registry";
 import { NULL_ERR, REF_ERR, VALUE_ERR, type CellValue, type EvalValue } from "@/engine/types";
 
@@ -200,7 +201,11 @@ export class ReferenceResolver {
       };
     }
     if (node.type === "name") {
-      const v = this.reader.resolveName(node.name);
+      // A LET/LAMBDA binding holding a sheet range denotes that
+      // rectangle, exactly like a defined name holding one.
+      const binding = ctx.env?.lookup(node.name);
+      const bound = binding && !isOmitted(binding.value) ? binding.value : undefined;
+      const v = bound ?? this.reader.resolveName(node.name);
       if (v?.kind === "range" && v.sheet !== undefined) {
         return {
           sheet: v.sheet,

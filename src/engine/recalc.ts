@@ -24,6 +24,7 @@ import type { Evaluator } from "@/engine/evaluator";
 import type { SpillManager } from "@/engine/spills";
 import { totalsRowOf, type TableModel } from "@/engine/tables";
 import {
+  CALC_ERR,
   CYCLE_ERR,
   EMPTY,
   err,
@@ -32,6 +33,7 @@ import {
   num,
   REF_ERR,
   type CellValue,
+  type EvalValue,
   type RangeValue,
 } from "@/engine/types";
 
@@ -104,6 +106,17 @@ export class Recalculator {
     return this.evaluateRecord(rec);
   }
 
+  /**
+   * A cell's value as an EvalValue: the lambda it holds, when it
+   * holds one, otherwise its CellValue (a lambda cell's CellValue
+   * is #CALC!).
+   */
+  getCellEvalValue(sheet: string, r: number, c: number): EvalValue {
+    const value = this.getCellValue(sheet, r, c);
+    const rec = this.store.get(sheet, r, c);
+    return rec?.cachedLambda ?? value;
+  }
+
   readRangeValues(
     sheet: string,
     startRow: number,
@@ -164,7 +177,7 @@ export class Recalculator {
     this.evaluating.add(key);
     const frame = new Set<string>();
     this.readFrames.push(frame);
-    const collected = this.evaluator.beginDynamicCollection();
+    const dynamicFrame = this.evaluator.beginDynamicCollection();
     try {
       const ctx = this.evaluator.makeContext(
         rec.sheet,
@@ -174,10 +187,16 @@ export class Recalculator {
         this.randomFn,
       );
       const result = this.evaluator.evaluate(rec.ast, ctx);
+      // Invoking a volatile-bodied lambda makes this cell volatile:
+      // its value can change on every recalculation pass.
+      if (dynamicFrame.volatileInvoked && !rec.volatile) {
+        rec.volatile = true;
+        this.graph.noteVolatile();
+      }
       // Dynamic precedents (INDIRECT/OFFSET targets) replace the
       // previous evaluation's set; a changed set re-derives the
       // dependents index so stale targets stop dirtying this cell.
-      const dynamic = mergePrecedents(collected);
+      const dynamic = mergePrecedents(dynamicFrame.collected);
       const dynamicJson = dynamic ? JSON.stringify(dynamic) : undefined;
       const previousJson = rec.dynamicPrecedents
         ? JSON.stringify(rec.dynamicPrecedents)
@@ -189,11 +208,22 @@ export class Recalculator {
       const inCycle = this.cycleMembers.has(key);
       if (inCycle) this.cycleMembers.delete(key);
       if (result.kind === "range" && result.rows * result.cols > 1) {
+        rec.cachedLambda = undefined;
         return this.spills.finishSpill(rec, result, frame, inCycle);
       }
       const oldRect = rec.spill ?? rec.spillAttempt;
       this.spills.teardownSpill(rec);
       rec.spillAttempt = undefined;
+      if (result.kind === "lambda") {
+        // A lambda cell displays #CALC! and holds the lambda for
+        // invocation through references and calls.
+        rec.cachedLambda = inCycle ? undefined : result;
+        rec.cached = inCycle ? CYCLE_ERR : CALC_ERR;
+        rec.dirty = false;
+        this.spills.dirtyRectDependents(rec, [oldRect]);
+        return rec.cached;
+      }
+      rec.cachedLambda = undefined;
       let value = scalarize(result, rec.row, rec.col);
       if (inCycle) value = CYCLE_ERR;
       // Empty-cell materialization: a formula whose scalar result is
@@ -206,7 +236,7 @@ export class Recalculator {
       this.spills.dirtyRectDependents(rec, [oldRect]);
       return value;
     } finally {
-      this.evaluator.endDynamicCollection(collected);
+      this.evaluator.endDynamicCollection(dynamicFrame);
       this.readFrames.pop();
       this.evaluating.delete(key);
     }
@@ -241,7 +271,9 @@ export class Recalculator {
       this.nowFn,
       this.randomFn,
     );
-    const value = scalarize(this.evaluator.evaluate(ast, ctx), origin.row, origin.col);
+    const result = this.evaluator.evaluate(ast, ctx);
+    if (result.kind === "lambda") return CALC_ERR;
+    const value = scalarize(result, origin.row, origin.col);
     // Same materialization as a stored formula result: an empty
     // scalar result is 0.
     return value.kind === "empty" ? num(0) : value;

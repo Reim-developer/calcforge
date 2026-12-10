@@ -3,8 +3,8 @@
  * Copyright 2026 Scheherazade
  * SPDX-License-Identifier: Apache-2.0
  */
-import { normalizeRange, type RangeCoord } from "@/parser/address";
-import type { BinaryOp, Node, Precedents } from "@/parser/ast";
+import { normalizeRange, parseA1, parseR1C1, type RangeCoord } from "@/parser/address";
+import type { BinaryOp, LambdaParam, Node, Precedents } from "@/parser/ast";
 import {
   arithmetic,
   broadcastPick,
@@ -15,6 +15,13 @@ import {
   toBoolean,
   toNumber,
 } from "@/engine/coercion";
+import {
+  Environment,
+  isOmitted,
+  OMITTED,
+  type Binding,
+  type LambdaValue,
+} from "@/engine/environment";
 import type { EvalContext, FunctionRegistry } from "@/functions/registry";
 import {
   ReferenceResolver,
@@ -23,6 +30,7 @@ import {
 } from "@/engine/reference-resolver";
 import {
   bool,
+  CALC_ERR,
   CYCLE_ERR,
   EMPTY,
   makeRange,
@@ -54,6 +62,8 @@ const BINARY_HANDLERS: Readonly<Record<BinaryOp, (a: CellValue, b: CellValue) =>
 
 export interface WorkbookReader extends ReferenceReader {
   getCellValue(sheet: string, row: number, col: number): CellValue;
+  /** A cell's value as an EvalValue: its lambda when it holds one. */
+  getCellEvalValue(sheet: string, row: number, col: number): EvalValue;
   hasSheet(sheet: string): boolean;
   /** Formula text at a cell, if it holds one. */
   formulaAt(sheet: string, row: number, col: number): string | undefined;
@@ -70,9 +80,22 @@ export interface WorkbookReader extends ReferenceReader {
   ): RangeValue;
 }
 
+/**
+ * Maximum nested lambda invocations. Deeper recursion returns
+ * #CALC! instead of overflowing the host stack.
+ */
+export const MAX_LAMBDA_DEPTH = 512;
+
+/** Per-cell-evaluation collection state (dynamic precedents, volatility). */
+export interface DynamicFrame {
+  readonly collected: Precedents[];
+  /** Set when a volatile-bodied lambda was invoked during the frame. */
+  volatileInvoked: boolean;
+}
+
 export class Evaluator {
-  /** Stack of dynamic-precedent collectors, one per cell evaluation. */
-  private readonly dynamicStack: Precedents[][] = [];
+  /** Stack of dynamic-collection frames, one per cell evaluation. */
+  private readonly dynamicStack: DynamicFrame[] = [];
 
   private readonly resolver: ReferenceResolver;
 
@@ -84,15 +107,15 @@ export class Evaluator {
   }
 
   /** Begin collecting dynamic precedents for one cell evaluation. */
-  beginDynamicCollection(): Precedents[] {
-    const collected: Precedents[] = [];
-    this.dynamicStack.push(collected);
-    return collected;
+  beginDynamicCollection(): DynamicFrame {
+    const frame: DynamicFrame = { collected: [], volatileInvoked: false };
+    this.dynamicStack.push(frame);
+    return frame;
   }
 
   /** End a collection begun by {@link beginDynamicCollection}. */
-  endDynamicCollection(collected: Precedents[]): void {
-    if (this.dynamicStack[this.dynamicStack.length - 1] === collected) {
+  endDynamicCollection(frame: DynamicFrame): void {
+    if (this.dynamicStack[this.dynamicStack.length - 1] === frame) {
       this.dynamicStack.pop();
     }
   }
@@ -103,6 +126,8 @@ export class Evaluator {
     originCol: number,
     now: () => Date,
     random: () => number,
+    env: Environment = Environment.empty(),
+    callDepth = 0,
   ): EvalContext {
     const ctx: EvalContext = {
       sheet,
@@ -110,15 +135,135 @@ export class Evaluator {
       originCol,
       now,
       random,
+      env,
+      callDepth,
       evaluate: (node) => this.evaluate(node, ctx),
+      evaluateIn: (node, innerEnv) =>
+        this.evaluate(node, this.makeContext(sheet, originRow, originCol, now, random, innerEnv, callDepth)),
+      invokeLambda: (lambda, args) => this.invokeLambda(lambda, args, ctx),
+      makeLambda: (params, body) => this.makeLambda(params, body, ctx),
       resolveRef: (node) => this.resolver.resolveRefCtx(node, ctx),
       readRange: (s, sr, sc, er, ec) => this.readRange(s, sr, sc, er, ec),
       formulaAt: (s, r, c) => this.reader.formulaAt(s, r, c),
       noteDynamicPrecedents: (p) => {
-        this.dynamicStack[this.dynamicStack.length - 1]?.push(p);
+        this.dynamicStack[this.dynamicStack.length - 1]?.collected.push(p);
       },
     };
     return ctx;
+  }
+
+  /** Create a lambda value capturing the context's environment. */
+  makeLambda(params: readonly LambdaParam[], body: Node, ctx: EvalContext): LambdaValue {
+    return {
+      kind: "lambda",
+      params,
+      body,
+      env: ctx.env ?? Environment.empty(),
+      sheet: ctx.sheet,
+      originRow: ctx.originRow,
+      originCol: ctx.originCol,
+      volatileBody: this.bodyIsVolatile(body),
+      source: undefined,
+    };
+  }
+
+  /** Whether a lambda body contains a volatile function call. */
+  private bodyIsVolatile(body: Node): boolean {
+    let found = false;
+    const walk = (n: Node): void => {
+      if (found) return;
+      switch (n.type) {
+        case "call":
+          if (this.registry.isVolatileId(n.nameId)) found = true;
+          for (const a of n.args) walk(a);
+          break;
+        case "invoke":
+          walk(n.callee);
+          for (const a of n.args) walk(a);
+          break;
+        case "unary":
+          walk(n.operand);
+          break;
+        case "binary":
+        case "intersect":
+          walk(n.left);
+          walk(n.right);
+          break;
+        case "union":
+          for (const p of n.parts) walk(p);
+          break;
+        case "array":
+          for (const r of n.rows) for (const c of r) walk(c);
+          break;
+        case "literal":
+        case "reference":
+        case "range":
+        case "range3d":
+        case "structuredref":
+        case "spillref":
+        case "name":
+        case "missing":
+        case "error":
+          break;
+      }
+    };
+    walk(body);
+    return found;
+  }
+
+  /**
+   * Invoke a lambda: bind parameters in a child of the captured
+   * environment and evaluate the body there. An undefined argument
+   * binds an optional parameter as omitted; a missing required
+   * parameter or excess arguments are #VALUE!. Recursion deeper
+   * than {@link MAX_LAMBDA_DEPTH} is #CALC!.
+   */
+  invokeLambda(
+    lambda: LambdaValue,
+    args: readonly (EvalValue | undefined)[],
+    ctx: EvalContext,
+  ): EvalValue {
+    const depth = ctx.callDepth ?? 0;
+    if (depth >= MAX_LAMBDA_DEPTH) return CALC_ERR;
+    if (args.length > lambda.params.length) return VALUE_ERR;
+    const bindings: [string, Binding][] = [];
+    for (let i = 0; i < lambda.params.length; i += 1) {
+      const param = lambda.params[i];
+      if (!param) return VALUE_ERR;
+      const arg = args[i];
+      if (arg === undefined) {
+        if (!param.optional) return VALUE_ERR;
+        bindings.push([param.name, { value: OMITTED, isParam: true }]);
+      } else {
+        bindings.push([param.name, { value: arg, isParam: true }]);
+      }
+    }
+    if (lambda.volatileBody) {
+      const frame = this.dynamicStack[this.dynamicStack.length - 1];
+      if (frame) frame.volatileInvoked = true;
+    }
+    const bodyCtx = this.makeContext(
+      lambda.sheet,
+      lambda.originRow,
+      lambda.originCol,
+      ctx.now,
+      ctx.random,
+      lambda.env.child(bindings),
+      depth + 1,
+    );
+    return this.evaluate(lambda.body, bodyCtx);
+  }
+
+  /** Invoke a lambda with unevaluated argument nodes. */
+  private invokeWithNodes(
+    lambda: LambdaValue,
+    argNodes: readonly Node[],
+    ctx: EvalContext,
+  ): EvalValue {
+    const args = argNodes.map((node) =>
+      node.type === "missing" ? undefined : this.evaluate(node, ctx),
+    );
+    return this.invokeLambda(lambda, args, ctx);
   }
 
   resolveRef(
@@ -157,7 +302,7 @@ export class Evaluator {
         const wanted = node.sheet ?? ctx.sheet;
         const sheet = this.reader.resolveSheetName(wanted);
         if (sheet === undefined) return REF_ERR;
-        return this.reader.getCellValue(sheet, node.coord.row, node.coord.col);
+        return this.reader.getCellEvalValue(sheet, node.coord.row, node.coord.col);
       }
       case "range": {
         const r: RangeCoord = normalizeRange(node.range);
@@ -187,6 +332,8 @@ export class Evaluator {
         return this.reader.getSpillRange(sheet, node.coord.row, node.coord.col);
       }
       case "name": {
+        const binding = ctx.env?.lookup(node.name);
+        if (binding) return isOmitted(binding.value) ? EMPTY : binding.value;
         const v = this.reader.resolveName(node.name);
         return v ?? NAME_ERR;
       }
@@ -297,11 +444,50 @@ export class Evaluator {
         return applyBinary(leftEval, rightEval);
       }
       case "call": {
-        return this.registry.callById(ctx, node.nameId, node.args);
+        return this.resolveCall(node, ctx);
+      }
+      case "invoke": {
+        const callee = this.evaluate(node.callee, ctx);
+        if (callee.kind === "error") return callee;
+        if (callee.kind !== "lambda") return VALUE_ERR;
+        return this.invokeWithNodes(callee, node.args, ctx);
       }
       default:
         return VALUE_ERR;
     }
+  }
+
+  /**
+   * Call resolution order: a lexical binding (LET/LAMBDA local)
+   * shadows everything; then registry functions; then a defined
+   * name holding a lambda; then a cell reference holding a lambda
+   * (A1(5)). Invoking a non-lambda value is #VALUE!; an unknown
+   * name is #NAME?.
+   */
+  private resolveCall(
+    node: Extract<Node, { type: "call" }>,
+    ctx: EvalContext,
+  ): EvalValue {
+    const binding = ctx.env?.lookup(node.name);
+    if (binding) {
+      if (isOmitted(binding.value) || binding.value.kind !== "lambda") return VALUE_ERR;
+      return this.invokeWithNodes(binding.value, node.args, ctx);
+    }
+    if (this.registry.has(node.name)) {
+      return this.registry.callById(ctx, node.nameId, node.args);
+    }
+    const named = this.reader.resolveName(node.name);
+    if (named !== undefined) {
+      return named.kind === "lambda" ? this.invokeWithNodes(named, node.args, ctx) : VALUE_ERR;
+    }
+    const refCoord =
+      parseA1(node.name)?.coord ??
+      parseR1C1(node.name, { row: ctx.originRow as never, col: ctx.originCol as never });
+    if (refCoord) {
+      const v = this.reader.getCellEvalValue(ctx.sheet, refCoord.row, refCoord.col);
+      return v.kind === "lambda" ? this.invokeWithNodes(v, node.args, ctx) : VALUE_ERR;
+    }
+    return NAME_ERR;
   }
 
   /** Read rectangles and stack them vertically as one range. */

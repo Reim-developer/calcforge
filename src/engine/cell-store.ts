@@ -11,6 +11,7 @@
  */
 import { cellKey } from "@/parser/address";
 import type { Node, Precedents } from "@/parser/ast";
+import type { LambdaValue } from "@/engine/environment";
 import { EMPTY, type CellValue } from "@/engine/types";
 
 export interface SpillState {
@@ -39,6 +40,8 @@ export interface CellRecord {
   parseError: boolean;
   /** Active spill owned by this cell, when its result is an array. */
   spill: SpillState | undefined;
+  /** Lambda held by this cell, when its result is a lambda. */
+  cachedLambda: LambdaValue | undefined;
   /** Rectangle size of the most recent spill attempt (clamped to sheet). */
   spillAttempt: { readonly rows: number; readonly cols: number } | undefined;
   /** True when the spill attempt forms a cycle through its own rectangle. */
@@ -161,6 +164,7 @@ export class CellStore {
         volatileAffected: false,
         parseError: false,
         spill: undefined,
+        cachedLambda: undefined,
         spillAttempt: undefined,
         spillCycle: false,
         spillOwner: undefined,
