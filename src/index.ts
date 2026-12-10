@@ -33,7 +33,8 @@ export {
   type Hms,
   type Ymd,
 } from "@/engine/dates";
-export { Evaluator, type ResolvedRef, type WorkbookReader } from "@/engine/evaluator";
+export { Evaluator, type WorkbookReader } from "@/engine/evaluator";
+export type { ResolvedRef } from "@/engine/reference-resolver";
 export {
   defineArrayFunction,
   defineFunction,

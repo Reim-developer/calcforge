@@ -12,7 +12,7 @@ import {
   toNumber,
   toText,
 } from "@/engine/coercion";
-import { computeOffsetRect, parseIndirectText } from "@/engine/evaluator";
+import { computeOffsetRect, parseIndirectText } from "@/engine/reference-resolver";
 import {
   asRange,
   EMPTY,
