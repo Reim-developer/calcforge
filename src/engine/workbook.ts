@@ -32,7 +32,6 @@ import {
   MAX_COL,
   MAX_ROW,
   normalizeRange,
-  parseA1,
   rangeContains,
   type CellAddress,
   type CellCoord,
@@ -45,6 +44,13 @@ import {
   type StructuredSpecifier,
 } from "@/parser/ast";
 import { collectNumbers, scalarize } from "@/engine/coercion";
+import {
+  LayoutStore,
+  mergeRefOf,
+  parseRectRef,
+  rectsOverlap,
+  type MergeRect,
+} from "@/engine/layout";
 import { Evaluator, type WorkbookReader } from "@/engine/evaluator";
 import { arrayFunctions } from "@/functions/arrays";
 import { datetimeFunctions } from "@/functions/datetime";
@@ -103,34 +109,6 @@ interface SpillState {
   readonly cols: number;
   /** Materialized values (empty elements become 0), row-major. */
   readonly values: readonly CellValue[];
-}
-
-interface MergeRect {
-  readonly startRow: number;
-  readonly startCol: number;
-  readonly endRow: number;
-  readonly endCol: number;
-}
-
-interface SheetLayout {
-  merges: MergeRect[];
-  /** Top-left unfrozen cell; undefined when panes are not frozen. */
-  frozenPanes: { readonly row: number; readonly col: number } | undefined;
-  columnWidths: Map<number, number>;
-  rowHeights: Map<number, number>;
-}
-
-function mergeRefOf(m: MergeRect): string {
-  return `${colToLetters(m.startCol)}${m.startRow}:${colToLetters(m.endCol)}${m.endRow}`;
-}
-
-function rectsOverlap(a: MergeRect, b: MergeRect): boolean {
-  return (
-    a.startRow <= b.endRow &&
-    a.endRow >= b.startRow &&
-    a.startCol <= b.endCol &&
-    a.endCol >= b.startCol
-  );
 }
 
 interface CellRecord {
@@ -333,7 +311,7 @@ export class Workbook implements WorkbookReader {
   private readonly sheets = new Map<string, Map<string, CellRecord>>();
   private readonly sheetOrder: string[] = [];
   /** Per-sheet layout: merges, frozen panes, column widths, row heights. */
-  private readonly layouts = new Map<string, SheetLayout>();
+  private readonly layout = new LayoutStore();
   /** Tables by lower-cased name. */
   private readonly tableMap = new Map<string, TableModel>();
   /** Totals cells currently being computed (cycle guard). */
@@ -473,9 +451,9 @@ export class Workbook implements WorkbookReader {
     if (!this.sheets.has(canonicalSheet)) this.addSheet(canonicalSheet);
     if (!isValidTableName(name)) throw new Error(`invalid table name: ${name}`);
     if (this.tableMap.has(name.toLowerCase())) throw new Error(`duplicate table name: ${name}`);
-    const rect = parseTableRef(ref);
+    const rect = parseRectRef(ref);
     if (!rect) throw new Error(`invalid table reference: ${ref}`);
-    for (const merge of this.layouts.get(canonicalSheet)?.merges ?? []) {
+    for (const merge of this.layout.mergesOf(canonicalSheet)) {
       if (rectsOverlap(rect, merge)) {
         throw new Error(`table ${name} overlaps merged range ${mergeRefOf(merge)}`);
       }
@@ -624,11 +602,11 @@ export class Workbook implements WorkbookReader {
         });
       }
       cells.sort((a, b) => a.row - b.row || a.col - b.col);
-      const layout = this.layouts.get(name);
+      const layout = this.layout.peek(name);
       sheets.push({
         name,
         cells,
-        merges: (layout?.merges ?? []).map(mergeRefOf),
+        merges: this.layout.merges(name),
         frozenPanes: layout?.frozenPanes
           ? `${colToLetters(layout.frozenPanes.col)}${layout.frozenPanes.row}`
           : undefined,
@@ -883,7 +861,7 @@ export class Workbook implements WorkbookReader {
 
   setCell(sheet: string, address: CellAddress | string, value: CellInput): void {
     const coord = coordOf(address);
-    this.assertNotMergeCovered(sheet, coord.row, coord.col);
+    this.layout.assertNotMergeCovered(sheet, coord.row, coord.col);
     const rec = this.record(sheet, coord.row, coord.col);
     const oldRect = rec.spill ?? rec.spillAttempt;
     this.teardownSpill(rec);
@@ -907,7 +885,7 @@ export class Workbook implements WorkbookReader {
 
   setFormula(sheet: string, address: CellAddress | string, formula: string): void {
     const coord = coordOf(address);
-    this.assertNotMergeCovered(sheet, coord.row, coord.col);
+    this.layout.assertNotMergeCovered(sheet, coord.row, coord.col);
     const rec = this.record(sheet, coord.row, coord.col);
     const oldRect = rec.spill ?? rec.spillAttempt;
     this.teardownSpill(rec);
@@ -967,38 +945,6 @@ export class Workbook implements WorkbookReader {
 
   // --- sheet layout ---------------------------------------------------------
 
-  private layoutOf(sheet: string): SheetLayout {
-    let layout = this.layouts.get(sheet);
-    if (!layout) {
-      layout = {
-        merges: [],
-        frozenPanes: undefined,
-        columnWidths: new Map(),
-        rowHeights: new Map(),
-      };
-      this.layouts.set(sheet, layout);
-    }
-    return layout;
-  }
-
-  /** The merge containing a cell, when the cell is merged. */
-  private mergeAt(sheet: string, r: number, c: number): MergeRect | undefined {
-    const layout = this.layouts.get(sheet);
-    if (!layout) return undefined;
-    return layout.merges.find(
-      (m) => r >= m.startRow && r <= m.endRow && c >= m.startCol && c <= m.endCol,
-    );
-  }
-
-  private assertNotMergeCovered(sheet: string, r: number, c: number): void {
-    const merge = this.mergeAt(sheet, r, c);
-    if (merge && (merge.startRow !== r || merge.startCol !== c)) {
-      throw new Error(
-        `cell ${colToLetters(c)}${r} is covered by merged range ${mergeRefOf(merge)}; write to the top-left cell instead`,
-      );
-    }
-  }
-
   private dirtySpillWatchersIntersecting(sheet: string, rect: MergeRect): void {
     for (const rec of this.spillWatch) {
       if (rec.sheet !== sheet) continue;
@@ -1029,13 +975,12 @@ export class Workbook implements WorkbookReader {
   merge(sheet: string, range: string): void {
     const canonicalSheet = this.resolveSheetName(sheet) ?? sheet;
     if (!this.sheets.has(canonicalSheet)) this.addSheet(canonicalSheet);
-    const rect = parseTableRef(range);
+    const rect = parseRectRef(range);
     if (!rect) throw new Error(`invalid merge range: ${range}`);
     if (rect.startRow === rect.endRow && rect.startCol === rect.endCol) {
       throw new Error(`merge range must cover at least two cells: ${range}`);
     }
-    const layout = this.layoutOf(canonicalSheet);
-    for (const existing of layout.merges) {
+    for (const existing of this.layout.mergesOf(canonicalSheet)) {
       if (rectsOverlap(rect, existing)) {
         throw new Error(`merge ${range} overlaps merged range ${mergeRefOf(existing)}`);
       }
@@ -1072,8 +1017,7 @@ export class Workbook implements WorkbookReader {
         }
       }
     }
-    layout.merges.push(rect);
-    layout.merges.sort((a, b) => a.startRow - b.startRow || a.startCol - b.startCol);
+    this.layout.addMerge(canonicalSheet, rect);
     this.dirtySpillWatchersIntersecting(canonicalSheet, rect);
   }
 
@@ -1085,25 +1029,18 @@ export class Workbook implements WorkbookReader {
    */
   unmerge(sheet: string, range: string): void {
     const canonicalSheet = this.resolveSheetName(sheet) ?? sheet;
-    const rect = parseTableRef(range);
+    const rect = parseRectRef(range);
     if (!rect) throw new Error(`invalid merge range: ${range}`);
-    const layout = this.layoutOf(canonicalSheet);
-    const index = layout.merges.findIndex(
-      (m) =>
-        m.startRow === rect.startRow &&
-        m.startCol === rect.startCol &&
-        m.endRow === rect.endRow &&
-        m.endCol === rect.endCol,
-    );
-    if (index < 0) throw new Error(`no merged range matches ${range}`);
-    layout.merges.splice(index, 1);
+    if (!this.layout.removeMerge(canonicalSheet, rect)) {
+      throw new Error(`no merged range matches ${range}`);
+    }
     this.dirtySpillWatchersIntersecting(canonicalSheet, rect);
   }
 
   /** Merged ranges of a sheet in A1 form, sorted by position. */
   merges(sheet: string): string[] {
     const canonicalSheet = this.resolveSheetName(sheet) ?? sheet;
-    return (this.layouts.get(canonicalSheet)?.merges ?? []).map(mergeRefOf);
+    return this.layout.merges(canonicalSheet);
   }
 
   /**
@@ -1114,20 +1051,13 @@ export class Workbook implements WorkbookReader {
   freezePanes(sheet: string, cell: string | undefined): void {
     const canonicalSheet = this.resolveSheetName(sheet) ?? sheet;
     if (!this.sheets.has(canonicalSheet)) this.addSheet(canonicalSheet);
-    const layout = this.layoutOf(canonicalSheet);
-    if (cell === undefined) {
-      layout.frozenPanes = undefined;
-      return;
-    }
-    const coord = coordOf(cell);
-    layout.frozenPanes =
-      coord.row === 1 && coord.col === 1 ? undefined : { row: coord.row, col: coord.col };
+    this.layout.setFrozenPanes(canonicalSheet, cell === undefined ? undefined : coordOf(cell));
   }
 
   /** The top-left unfrozen cell in A1 form, when panes are frozen. */
   frozenPanes(sheet: string): string | undefined {
     const canonicalSheet = this.resolveSheetName(sheet) ?? sheet;
-    const frozen = this.layouts.get(canonicalSheet)?.frozenPanes;
+    const frozen = this.layout.frozenPanesOf(canonicalSheet);
     return frozen ? `${colToLetters(frozen.col)}${frozen.row}` : undefined;
   }
 
@@ -1142,22 +1072,13 @@ export class Workbook implements WorkbookReader {
   setColumnWidth(sheet: string, column: string | number, width: number | undefined): void {
     const canonicalSheet = this.resolveSheetName(sheet) ?? sheet;
     if (!this.sheets.has(canonicalSheet)) this.addSheet(canonicalSheet);
-    const col = columnNumberOf(column);
-    const layout = this.layoutOf(canonicalSheet);
-    if (width === undefined) {
-      layout.columnWidths.delete(col);
-      return;
-    }
-    if (!Number.isFinite(width) || width <= 0) {
-      throw new Error(`invalid column width: ${width}`);
-    }
-    layout.columnWidths.set(col, width);
+    this.layout.setColumnWidth(canonicalSheet, column, width);
   }
 
   /** A column's custom width in character units, when set. */
   getColumnWidth(sheet: string, column: string | number): number | undefined {
     const canonicalSheet = this.resolveSheetName(sheet) ?? sheet;
-    return this.layouts.get(canonicalSheet)?.columnWidths.get(columnNumberOf(column));
+    return this.layout.getColumnWidth(canonicalSheet, column);
   }
 
   /**
@@ -1169,24 +1090,13 @@ export class Workbook implements WorkbookReader {
   setRowHeight(sheet: string, row: number, height: number | undefined): void {
     const canonicalSheet = this.resolveSheetName(sheet) ?? sheet;
     if (!this.sheets.has(canonicalSheet)) this.addSheet(canonicalSheet);
-    if (!Number.isInteger(row) || row < 1 || row > MAX_ROW) {
-      throw new Error(`invalid row: ${row}`);
-    }
-    const layout = this.layoutOf(canonicalSheet);
-    if (height === undefined) {
-      layout.rowHeights.delete(row);
-      return;
-    }
-    if (!Number.isFinite(height) || height < 0) {
-      throw new Error(`invalid row height: ${height}`);
-    }
-    layout.rowHeights.set(row, height);
+    this.layout.setRowHeight(canonicalSheet, row, height);
   }
 
   /** A row's custom height in points, when set. */
   getRowHeight(sheet: string, row: number): number | undefined {
     const canonicalSheet = this.resolveSheetName(sheet) ?? sheet;
-    return this.layouts.get(canonicalSheet)?.rowHeights.get(row);
+    return this.layout.getRowHeight(canonicalSheet, row);
   }
 
   getValue(sheet: string, address: CellAddress | string): CellValue {
@@ -1530,7 +1440,7 @@ export class Workbook implements WorkbookReader {
       if (obstructed) return;
       // Merged cells obstruct spills: covered cells are not free,
       // and a spill may not claim another merge's anchor.
-      const merge = this.mergeAt(rec.sheet, r, c);
+      const merge = this.layout.mergeAt(rec.sheet, r, c);
       if (merge && (r !== rec.row || c !== rec.col)) {
         obstructed = true;
         return;
@@ -1941,34 +1851,6 @@ function mergePrecedents(list: readonly Precedents[]): Precedents | undefined {
 
 function escapeColumnName(name: string): string {
   return name.replace(/([[\]#@'])/g, "'$1");
-}
-
-function columnNumberOf(column: string | number): number {
-  if (typeof column === "number") {
-    if (!Number.isInteger(column) || column < 1 || column > MAX_COL) {
-      throw new Error(`invalid column: ${column}`);
-    }
-    return column;
-  }
-  const parsed = parseA1(`${column}1`);
-  if (!parsed) throw new Error(`invalid column: ${column}`);
-  return parsed.coord.col;
-}
-
-function parseTableRef(
-  ref: string,
-): { startRow: number; startCol: number; endRow: number; endCol: number } | undefined {
-  const parts = ref.split(":");
-  if (parts.length < 1 || parts.length > 2) return undefined;
-  const a = parseA1(parts[0] ?? "");
-  const b = parts.length === 2 ? parseA1(parts[1] ?? "") : a;
-  if (!a || !b) return undefined;
-  return {
-    startRow: Math.min(a.coord.row, b.coord.row),
-    startCol: Math.min(a.coord.col, b.coord.col),
-    endRow: Math.max(a.coord.row, b.coord.row),
-    endCol: Math.max(a.coord.col, b.coord.col),
-  };
 }
 
 function tableInfoOf(t: TableModel): TableInfo {
