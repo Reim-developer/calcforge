@@ -44,7 +44,7 @@ Formulas use Excel syntax: A1 and R1C1 references, ranges, sheet-qualified
 references, 3D sheet-span references (`Jan:Mar!A1`), structured
 references (`Sales[Qty]`), intersection and union reference operators,
 array constants, dynamic arrays with spilling
-and the spill-range operator (`A1#`), and the 153-function library
+and the spill-range operator (`A1#`), and the 157-function library
 catalogued in [docs/functions.md](docs/functions.md). Volatile functions
 (INDIRECT, OFFSET, NOW, TODAY, the RAND family) follow the recalculation
 policy specified in [docs/formula-language.md](docs/formula-language.md)

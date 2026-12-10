@@ -34,7 +34,10 @@ const XLFN_FUNCTIONS = new Set([
   "MINIFS",
   "PERCENTILE.INC",
   "SWITCH",
+  "TEXTAFTER",
+  "TEXTBEFORE",
   "TEXTJOIN",
+  "TEXTSPLIT",
   "XLOOKUP",
   "XMATCH",
 ]);

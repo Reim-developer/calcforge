@@ -379,6 +379,128 @@ const KNOWN_DIVERGENCES: Record<string, Divergence> = {
     classification: "oracle: LibreOffice 24.2 lacks XLOOKUP/XMATCH",
     expected: "8",
   },
+  // LibreOffice 24.2 implements none of TEXTSPLIT, TEXTBEFORE, or
+  // TEXTAFTER; the same workbook pins their documented semantics.
+  "modern:Sheet1!A30": {
+    classification: "oracle: LibreOffice 24.2 lacks TEXTSPLIT/TEXTBEFORE/TEXTAFTER",
+    expected: '"a"',
+  },
+  "modern:Sheet1!B30": {
+    classification: "oracle: LibreOffice 24.2 lacks TEXTSPLIT/TEXTBEFORE/TEXTAFTER",
+    expected: '"b"',
+  },
+  "modern:Sheet1!C30": {
+    classification: "oracle: LibreOffice 24.2 lacks TEXTSPLIT/TEXTBEFORE/TEXTAFTER",
+    expected: '"c"',
+  },
+  "modern:Sheet1!A31": {
+    classification: "oracle: LibreOffice 24.2 lacks TEXTSPLIT/TEXTBEFORE/TEXTAFTER",
+    expected: '"a"',
+  },
+  "modern:Sheet1!B31": {
+    classification: "oracle: LibreOffice 24.2 lacks TEXTSPLIT/TEXTBEFORE/TEXTAFTER",
+    expected: '"b"',
+  },
+  "modern:Sheet1!A32": {
+    classification: "oracle: LibreOffice 24.2 lacks TEXTSPLIT/TEXTBEFORE/TEXTAFTER",
+    expected: '"a"',
+  },
+  "modern:Sheet1!B32": {
+    classification: "oracle: LibreOffice 24.2 lacks TEXTSPLIT/TEXTBEFORE/TEXTAFTER",
+    expected: '"b"',
+  },
+  "modern:Sheet1!A33": {
+    classification: "oracle: LibreOffice 24.2 lacks TEXTSPLIT/TEXTBEFORE/TEXTAFTER",
+    expected: '"c"',
+  },
+  "modern:Sheet1!B33": {
+    classification: "oracle: LibreOffice 24.2 lacks TEXTSPLIT/TEXTBEFORE/TEXTAFTER",
+    expected: "#N/A",
+  },
+  "modern:Sheet1!A34": {
+    classification: "oracle: LibreOffice 24.2 lacks TEXTSPLIT/TEXTBEFORE/TEXTAFTER",
+    expected: '"a-b"',
+  },
+  "modern:Sheet1!A35": {
+    classification: "oracle: LibreOffice 24.2 lacks TEXTSPLIT/TEXTBEFORE/TEXTAFTER",
+    expected: '"c"',
+  },
+  "modern:Sheet1!A36": {
+    classification: "oracle: LibreOffice 24.2 lacks TEXTSPLIT/TEXTBEFORE/TEXTAFTER",
+    expected: '"abc"',
+  },
+  "modern:Sheet1!A37": {
+    classification: "oracle: LibreOffice 24.2 lacks TEXTSPLIT/TEXTBEFORE/TEXTAFTER",
+    expected: '""',
+  },
+  "modern:Sheet1!A38": {
+    classification: "oracle: LibreOffice 24.2 lacks TEXTSPLIT/TEXTBEFORE/TEXTAFTER",
+    expected: '"a"',
+  },
+  "modern:Sheet1!B38": {
+    classification: "oracle: LibreOffice 24.2 lacks TEXTSPLIT/TEXTBEFORE/TEXTAFTER",
+    expected: '"b"',
+  },
+  "modern:Sheet1!C38": {
+    classification: "oracle: LibreOffice 24.2 lacks TEXTSPLIT/TEXTBEFORE/TEXTAFTER",
+    expected: '"c"',
+  },
+  "modern:Sheet1!A39": {
+    classification: "oracle: LibreOffice 24.2 lacks TEXTSPLIT/TEXTBEFORE/TEXTAFTER",
+    expected: '"a/b"',
+  },
+  "modern:Sheet1!A40": {
+    classification: "oracle: LibreOffice 24.2 lacks TEXTSPLIT/TEXTBEFORE/TEXTAFTER",
+    expected: '"b-c"',
+  },
+  "modern:Sheet1!A41": {
+    classification: "oracle: LibreOffice 24.2 lacks TEXTSPLIT/TEXTBEFORE/TEXTAFTER",
+    expected: '"a"',
+  },
+  "modern:Sheet1!B41": {
+    classification: "oracle: LibreOffice 24.2 lacks TEXTSPLIT/TEXTBEFORE/TEXTAFTER",
+    expected: '"b"',
+  },
+  "modern:Sheet1!C41": {
+    classification: "oracle: LibreOffice 24.2 lacks TEXTSPLIT/TEXTBEFORE/TEXTAFTER",
+    expected: '"c"',
+  },
+  "modern:Sheet1!A42": {
+    classification: "oracle: LibreOffice 24.2 lacks TEXTSPLIT/TEXTBEFORE/TEXTAFTER",
+    expected: '"a"',
+  },
+  "modern:Sheet1!B42": {
+    classification: "oracle: LibreOffice 24.2 lacks TEXTSPLIT/TEXTBEFORE/TEXTAFTER",
+    expected: '"b"',
+  },
+  "modern:Sheet1!A43": {
+    classification: "oracle: LibreOffice 24.2 lacks TEXTSPLIT/TEXTBEFORE/TEXTAFTER",
+    expected: '"c"',
+  },
+  "modern:Sheet1!B43": {
+    classification: "oracle: LibreOffice 24.2 lacks TEXTSPLIT/TEXTBEFORE/TEXTAFTER",
+    expected: '"pad"',
+  },
+  "modern:Sheet1!A44": {
+    classification: "oracle: LibreOffice 24.2 lacks TEXTSPLIT/TEXTBEFORE/TEXTAFTER",
+    expected: '""',
+  },
+  "modern:Sheet1!A45": {
+    classification: "oracle: LibreOffice 24.2 lacks TEXTSPLIT/TEXTBEFORE/TEXTAFTER",
+    expected: '""',
+  },
+  "modern:Sheet1!A46": {
+    classification: "oracle: LibreOffice 24.2 lacks TEXTSPLIT/TEXTBEFORE/TEXTAFTER",
+    expected: '""',
+  },
+  "modern:Sheet1!A47": {
+    classification: "oracle: LibreOffice 24.2 lacks TEXTSPLIT/TEXTBEFORE/TEXTAFTER",
+    expected: "#VALUE!",
+  },
+  "modern:Sheet1!A48": {
+    classification: "oracle: LibreOffice 24.2 lacks TEXTSPLIT/TEXTBEFORE/TEXTAFTER",
+    expected: "#VALUE!",
+  },
 };
 
 function valuesMatch(actual: CellValue, expected: CellValue): boolean {

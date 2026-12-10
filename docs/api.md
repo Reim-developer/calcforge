@@ -141,7 +141,7 @@ terminates.
 
 ## 5. Function registry
 
-`defaultRegistry()` returns a registry with the 153 built-in
+`defaultRegistry()` returns a registry with the 157 built-in
 functions catalogued in [functions.md](functions.md). Custom
 functions are defined with `defineFunction`, `defineLazyFunction`,
 or `defineArrayFunction` and registered into a registry passed as

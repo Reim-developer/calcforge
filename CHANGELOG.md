@@ -12,6 +12,14 @@
   spilling a row, and array lookup values spilling one result
   per element.
 
+- TEXTSPLIT, TEXTBEFORE, and TEXTAFTER. TEXTSPLIT spills by
+  column and row delimiters (arrays of delimiters allowed,
+  empty delimiter splits into characters), pads ragged rows
+  with `#N/A` or a given pad value, and can ignore empty
+  pieces. TEXTBEFORE and TEXTAFTER count delimiter occurrences
+  from either end, accept delimiter arrays, and support
+  match-end and if-not-found fallbacks.
+
 ### Changed
 
 - Criteria matching now follows Excel's criteria semantics

@@ -1,6 +1,6 @@
 # Function catalog
 
-calcforge implements 153 Excel-compatible functions. Signatures
+calcforge implements 157 Excel-compatible functions. Signatures
 below use Excel conventions: `name(required, [optional], ...)`
 where `...` accepts further arguments of the same kind. Unknown
 function names evaluate to `#NAME?`. Custom functions are covered
@@ -109,35 +109,38 @@ date/number coercion of the criterion.
 
 ## Text
 
-| Function                                               | Description                                        |
-| ------------------------------------------------------ | -------------------------------------------------- |
-| `CHAR(number)`                                         | Character for a code point (1-255 range semantics) |
-| `CLEAN(text)`                                          | Remove non-printable characters                    |
-| `CODE(text)`                                           | Code point of the first character                  |
-| `CONCAT(text, ...)`                                    | Concatenate values and ranges                      |
-| `CONCATENATE(text, ...)`                               | Concatenate values                                 |
-| `DOLLAR(number, [decimals])`                           | Currency-format text                               |
-| `EXACT(text1, text2)`                                  | Case-sensitive equality                            |
-| `FIND(find_text, within_text, [start_num])`            | Case-sensitive search position                     |
-| `FIXED(number, [decimals], [no_commas])`               | Fixed-decimal text                                 |
-| `LEFT(text, [num_chars])`                              | Leading characters                                 |
-| `LEN(text)`                                            | Character count                                    |
-| `LOWER(text)`                                          | Lowercase                                          |
-| `MID(text, start_num, num_chars)`                      | Substring                                          |
-| `PROPER(text)`                                         | Title case                                         |
-| `REPLACE(old_text, start_num, num_chars, new_text)`    | Replace a substring                                |
-| `REPT(text, number_times)`                             | Repeat text                                        |
-| `RIGHT(text, [num_chars])`                             | Trailing characters                                |
-| `SEARCH(find_text, within_text, [start_num])`          | Case-insensitive search with wildcards             |
-| `SUBSTITUTE(text, old_text, new_text, [instance_num])` | Replace occurrences                                |
-| `T(value)`                                             | Text value, or empty for non-text                  |
-| `TEXT(value, format_text)`                             | Format a number or date as text                    |
-| `TEXTJOIN(delimiter, ignore_empty, text, ...)`         | Join with a delimiter                              |
-| `TRIM(text)`                                           | Collapse whitespace                                |
-| `UNICHAR(number)`                                      | Character for a Unicode code point                 |
-| `UNICODE(text)`                                        | Code point of the first character                  |
-| `UPPER(text)`                                          | Uppercase                                          |
-| `VALUE(text)`                                          | Number from text                                   |
+| Function                                                                                    | Description                                                                       |
+| ------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| `CHAR(number)`                                                                              | Character for a code point (1-255 range semantics)                                |
+| `CLEAN(text)`                                                                               | Remove non-printable characters                                                   |
+| `CODE(text)`                                                                                | Code point of the first character                                                 |
+| `CONCAT(text, ...)`                                                                         | Concatenate values and ranges                                                     |
+| `CONCATENATE(text, ...)`                                                                    | Concatenate values                                                                |
+| `DOLLAR(number, [decimals])`                                                                | Currency-format text                                                              |
+| `EXACT(text1, text2)`                                                                       | Case-sensitive equality                                                           |
+| `FIND(find_text, within_text, [start_num])`                                                 | Case-sensitive search position                                                    |
+| `FIXED(number, [decimals], [no_commas])`                                                    | Fixed-decimal text                                                                |
+| `LEFT(text, [num_chars])`                                                                   | Leading characters                                                                |
+| `LEN(text)`                                                                                 | Character count                                                                   |
+| `LOWER(text)`                                                                               | Lowercase                                                                         |
+| `MID(text, start_num, num_chars)`                                                           | Substring                                                                         |
+| `PROPER(text)`                                                                              | Title case                                                                        |
+| `REPLACE(old_text, start_num, num_chars, new_text)`                                         | Replace a substring                                                               |
+| `REPT(text, number_times)`                                                                  | Repeat text                                                                       |
+| `RIGHT(text, [num_chars])`                                                                  | Trailing characters                                                               |
+| `SEARCH(find_text, within_text, [start_num])`                                               | Case-insensitive search with wildcards                                            |
+| `SUBSTITUTE(text, old_text, new_text, [instance_num])`                                      | Replace occurrences                                                               |
+| `T(value)`                                                                                  | Text value, or empty for non-text                                                 |
+| `TEXT(value, format_text)`                                                                  | Format a number or date as text                                                   |
+| `TEXTAFTER(text, delimiter, [instance_num], [match_mode], [match_end], [if_not_found])`     | Text after a delimiter occurrence; negative `instance_num` counts from the end    |
+| `TEXTBEFORE(text, delimiter, [instance_num], [match_mode], [match_end], [if_not_found])`    | Text before a delimiter occurrence; negative `instance_num` counts from the end   |
+| `TEXTJOIN(delimiter, ignore_empty, text, ...)`                                              | Join with a delimiter                                                             |
+| `TEXTSPLIT(text, col_delimiter, [row_delimiter], [ignore_empty], [match_mode], [pad_with])` | Split text into a spilled array; ragged rows pad with `pad_with` (default `#N/A`) |
+| `TRIM(text)`                                                                                | Collapse whitespace                                                               |
+| `UNICHAR(number)`                                                                           | Character for a Unicode code point                                                |
+| `UNICODE(text)`                                                                             | Code point of the first character                                                 |
+| `UPPER(text)`                                                                               | Uppercase                                                                         |
+| `VALUE(text)`                                                                               | Number from text                                                                  |
 
 TEXT supports the common Excel format codes: numeric placeholders
 (`0`, `#`, `?`), grouping and decimals, percent, fractions of the

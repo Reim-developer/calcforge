@@ -3,10 +3,28 @@
  * Copyright 2026 Scheherazade
  * SPDX-License-Identifier: Apache-2.0
  */
-import { numberToText, parseNumberText, scalarize, toText } from "@/engine/coercion";
+import {
+  numberToText,
+  parseNumberText,
+  scalarize,
+  toBoolean,
+  toNumber,
+  toText,
+} from "@/engine/coercion";
 import { serialToHms, serialToYmd } from "@/engine/dates";
-import { EMPTY, num, str, VALUE_ERR, type CellValue, type RangeValue } from "@/engine/types";
-import { defineFunction, type FunctionDef } from "./registry";
+import {
+  EMPTY,
+  makeRange,
+  NA_ERR,
+  num,
+  str,
+  VALUE_ERR,
+  type CellValue,
+  type EvalValue,
+  type RangeValue,
+} from "@/engine/types";
+import type { Node } from "@/parser/ast";
+import { defineFunction, defineLazyFunction, type EvalContext, type FunctionDef } from "./registry";
 
 function intArg(n: number): number {
   return Math.trunc(n);
@@ -59,6 +77,167 @@ function groupThousands(decimal: string): string {
   const [intPart, fracPart] = decimal.split(".");
   const grouped = (intPart ?? "0").replace(/\B(?=(\d{3})+(?!\d))/g, ",");
   return fracPart !== undefined ? `${grouped}.${fracPart}` : grouped;
+}
+
+/**
+ * Delimiter list from a scalar or array argument. A missing
+ * argument yields no delimiters; an explicit empty string is a
+ * delimiter that matches at every position.
+ */
+function delimiterList(ctx: EvalContext, node: Node | undefined): string[] | CellValue {
+  if (!node || node.type === "missing") return [];
+  const value = ctx.evaluate(node);
+  if (value.kind === "error") return value;
+  const cells = value.kind === "range" ? value.values : [value];
+  const out: string[] = [];
+  for (const cell of cells) {
+    if (cell.kind === "error") return cell;
+    out.push(textOf(cell));
+  }
+  return out;
+}
+
+/** A 0/1 mode argument; undefined when invalid. */
+function binaryMode(ctx: EvalContext, node: Node | undefined): number | undefined {
+  if (!node || node.type === "missing") return 0;
+  const v = toNumber(scalarize(ctx.evaluate(node), ctx.originRow, ctx.originCol));
+  if (v.kind !== "number") return undefined;
+  const mode = Math.trunc(v.value);
+  return mode === 0 || mode === 1 ? mode : undefined;
+}
+
+interface DelimiterHit {
+  readonly start: number;
+  readonly length: number;
+}
+
+/**
+ * Non-overlapping delimiter occurrences in text order. At one
+ * position the first matching delimiter in list order wins,
+ * except that TEXTSPLIT prefers the longest match so a longer
+ * delimiter is not shadowed by its own prefix.
+ */
+function findOccurrences(
+  text: string,
+  delimiters: readonly string[],
+  caseInsensitive: boolean,
+  longestWins: boolean,
+): DelimiterHit[] {
+  const haystack = caseInsensitive ? text.toLowerCase() : text;
+  const needles = delimiters.map((d) => (caseInsensitive ? d.toLowerCase() : d));
+  const hits: DelimiterHit[] = [];
+  let pos = 0;
+  while (pos <= text.length) {
+    let best: DelimiterHit | undefined;
+    for (const needle of needles) {
+      if (needle === "") {
+        best ??= { start: pos, length: 0 };
+        continue;
+      }
+      const at = haystack.indexOf(needle, pos);
+      if (at < 0) continue;
+      if (
+        !best ||
+        at < best.start ||
+        (at === best.start && longestWins && needle.length > best.length)
+      ) {
+        best = { start: at, length: needle.length };
+      }
+    }
+    if (!best) break;
+    hits.push(best);
+    pos = best.start + Math.max(best.length, 1);
+  }
+  return hits;
+}
+
+/** Split one string by a delimiter list (empty list: no split). */
+function splitBy(text: string, delimiters: readonly string[], caseInsensitive: boolean): string[] {
+  if (delimiters.length === 0) return [text];
+  if (delimiters.every((d) => d === "")) {
+    // Character split counts UTF-16 code units, matching the
+    // length semantics of the other text functions.
+    const chars: string[] = [];
+    for (let i = 0; i < text.length; i += 1) chars.push(text.charAt(i));
+    return chars;
+  }
+  const hits = findOccurrences(text, delimiters, caseInsensitive, true);
+  const parts: string[] = [];
+  let start = 0;
+  for (const hit of hits) {
+    parts.push(text.slice(start, hit.start));
+    start = hit.start + hit.length;
+  }
+  parts.push(text.slice(start));
+  return parts;
+}
+
+function splitText(
+  text: string,
+  colDelims: readonly string[],
+  rowDelims: readonly string[],
+  ignoreEmpty: boolean,
+  caseInsensitive: boolean,
+  pad: CellValue,
+): CellValue[][] {
+  if (text === "") return [[str("")]];
+  const rowTexts = splitBy(text, rowDelims, caseInsensitive);
+  let grid = rowTexts.map((row) => splitBy(row, colDelims, caseInsensitive));
+  if (ignoreEmpty) {
+    grid = grid.map((row) => row.filter((cell) => cell !== "")).filter((row) => row.length > 0);
+    if (grid.length === 0) grid = [[""]];
+  }
+  const width = Math.max(1, ...grid.map((row) => row.length));
+  return grid.map((row) => {
+    const cells: CellValue[] = row.map((cell) => str(cell));
+    while (cells.length < width) cells.push(pad);
+    return cells;
+  });
+}
+
+function textBeforeAfter(before: boolean, ctx: EvalContext, args: readonly Node[]): EvalValue {
+  const [textNode, delimNode, instanceNode, matchModeNode, matchEndNode, ifNotFoundNode] = args;
+  if (!textNode || !delimNode) return VALUE_ERR;
+  const delimiters = delimiterList(ctx, delimNode);
+  if (!Array.isArray(delimiters)) return delimiters;
+  if (delimiters.length === 0) return VALUE_ERR;
+  let instance = 1;
+  if (instanceNode && instanceNode.type !== "missing") {
+    const v = toNumber(scalarize(ctx.evaluate(instanceNode), ctx.originRow, ctx.originCol));
+    if (v.kind !== "number") return v.kind === "error" ? v : VALUE_ERR;
+    instance = Math.trunc(v.value);
+    if (instance === 0) return VALUE_ERR;
+  }
+  const matchMode = binaryMode(ctx, matchModeNode);
+  const matchEnd = binaryMode(ctx, matchEndNode);
+  if (matchMode === undefined || matchEnd === undefined) return VALUE_ERR;
+  const one = (cell: CellValue): CellValue => {
+    if (cell.kind === "error") return cell;
+    const text = textOf(cell);
+    const hits = findOccurrences(text, delimiters, matchMode === 1, false);
+    const index = instance > 0 ? instance - 1 : hits.length + instance;
+    const hit = hits[index];
+    if (!hit) {
+      if (matchEnd === 1) return str(before ? text : "");
+      if (ifNotFoundNode && ifNotFoundNode.type !== "missing") {
+        return scalarize(ctx.evaluate(ifNotFoundNode), ctx.originRow, ctx.originCol);
+      }
+      return NA_ERR;
+    }
+    return str(before ? text.slice(0, hit.start) : text.slice(hit.start + hit.length));
+  };
+  const textValue = ctx.evaluate(textNode);
+  if (textValue.kind === "error") return textValue;
+  if (textValue.kind !== "range" || textValue.rows * textValue.cols === 1) {
+    return one(scalarize(textValue, ctx.originRow, ctx.originCol));
+  }
+  return makeRange(
+    textValue.rows,
+    textValue.cols,
+    textValue.values.map(one),
+    ctx.originRow,
+    ctx.originCol,
+  );
 }
 
 /** Pure unary text functions as data: name to implementation. */
@@ -655,6 +834,68 @@ export const textFunctions: FunctionDef[] = [
       const body = groupThousands(Math.abs(n).toFixed(Math.max(0, d)));
       return str(n < 0 ? `($${body})` : `$${body}`);
     },
+  }),
+  defineLazyFunction({
+    name: "TEXTSPLIT",
+    minArgs: 2,
+    maxArgs: 6,
+    impl: (ctx, args) => {
+      const [textNode, colNode, rowNode, ignoreNode, matchModeNode, padNode] = args;
+      if (!textNode || !colNode) return VALUE_ERR;
+      const colDelims = delimiterList(ctx, colNode);
+      if (!Array.isArray(colDelims)) return colDelims;
+      const rowDelims = delimiterList(ctx, rowNode);
+      if (!Array.isArray(rowDelims)) return rowDelims;
+      if (colDelims.length === 0 && rowDelims.length === 0) return VALUE_ERR;
+      let ignoreEmpty = false;
+      if (ignoreNode && ignoreNode.type !== "missing") {
+        const v = toBoolean(scalarize(ctx.evaluate(ignoreNode), ctx.originRow, ctx.originCol));
+        if (v.kind !== "boolean") return v.kind === "error" ? v : VALUE_ERR;
+        ignoreEmpty = v.value;
+      }
+      const matchMode = binaryMode(ctx, matchModeNode);
+      if (matchMode === undefined) return VALUE_ERR;
+      const pad: CellValue =
+        padNode && padNode.type !== "missing"
+          ? scalarize(ctx.evaluate(padNode), ctx.originRow, ctx.originCol)
+          : NA_ERR;
+      const textValue = ctx.evaluate(textNode);
+      if (textValue.kind === "error") return textValue;
+      const texts = textValue.kind === "range" ? textValue.values : [textValue];
+      const grids: CellValue[][] = [];
+      let width = 1;
+      for (const cell of texts) {
+        if (cell.kind === "error") return cell;
+        const grid = splitText(
+          textOf(cell),
+          colDelims,
+          rowDelims,
+          ignoreEmpty,
+          matchMode === 1,
+          pad,
+        );
+        width = Math.max(width, grid[0]?.length ?? 1);
+        grids.push(...grid);
+      }
+      const values: CellValue[] = [];
+      for (const row of grids) {
+        values.push(...row);
+        while (values.length % width !== 0) values.push(pad);
+      }
+      return makeRange(grids.length, width, values, ctx.originRow, ctx.originCol);
+    },
+  }),
+  defineLazyFunction({
+    name: "TEXTBEFORE",
+    minArgs: 2,
+    maxArgs: 6,
+    impl: (ctx, args) => textBeforeAfter(true, ctx, args),
+  }),
+  defineLazyFunction({
+    name: "TEXTAFTER",
+    minArgs: 2,
+    maxArgs: 6,
+    impl: (ctx, args) => textBeforeAfter(false, ctx, args),
   }),
 ];
 

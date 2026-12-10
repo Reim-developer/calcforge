@@ -379,6 +379,23 @@ WORKBOOKS: dict[str, dict[str, dict[str, object]]] = {
             "A25": ("array", "A25:A26", "=XMATCH({20;40},Data!A1:A5)"),
             "A27": "=XLOOKUP(3,Data!A7:E7,Data!A8:E8)",
             "A28": ("array", "A28:B28", "=XLOOKUP(99,Data!A1:A5,Data!B1:B5,{7,8})"),
+            "A30": ("array", "A30:C30", '=TEXTSPLIT("a,b,c",",")'),
+            "A31": ("array", "A31:B31", '=TEXTSPLIT("a,,b",",",,TRUE)'),
+            "A32": ("array", "A32:B33", '=TEXTSPLIT("a,b;c",",",";")'),
+            "A34": '=TEXTBEFORE("a-b-c","-",2)',
+            "A35": '=TEXTAFTER("a-b-c","-",-1)',
+            "A36": '=TEXTBEFORE("abc","x",,,1)',
+            "A37": '=TEXTAFTER("abc","x",,,1)',
+            "A38": ("array", "A38:C38", '=TEXTSPLIT("aXbXc","x",,,1)'),
+            "A39": '=TEXTBEFORE("a/b-c",{"-","/"},2)',
+            "A40": '=TEXTAFTER("a/b-c",{"-","/"},1)',
+            "A41": ("array", "A41:C41", '=TEXTSPLIT("abc","")'),
+            "A42": ("array", "A42:B43", '=TEXTSPLIT("a,b;c",",",";",,,"pad")'),
+            "A44": '=TEXTBEFORE("abc","",1)',
+            "A45": '=TEXTAFTER("abc","",-1)',
+            "A46": '=TEXTSPLIT("",",")',
+            "A47": '=TEXTBEFORE("a-b","-",0)',
+            "A48": '=TEXTSPLIT("a,b")',
         },
     },
     # Criteria family: wildcards, escapes, relational criteria over
@@ -441,7 +458,7 @@ WORKBOOKS: dict[str, dict[str, dict[str, object]]] = {
 XLFN_FUNCTIONS = [
     "IFS", "SWITCH", "XOR", "IFNA", "XLOOKUP", "STDEV.S", "STDEV.P",
     "VAR.S", "VAR.P", "RANK.EQ", "PERCENTILE.INC", "MAXIFS", "MINIFS",
-    "DAYS", "TEXTJOIN", "CONCAT", "XMATCH",
+    "DAYS", "TEXTJOIN", "CONCAT", "XMATCH", "TEXTSPLIT", "TEXTBEFORE", "TEXTAFTER",
 ]
 
 
