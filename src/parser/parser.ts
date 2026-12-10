@@ -56,9 +56,26 @@ export interface ParseOptions {
   readonly origin?: CellCoord;
 }
 
+/**
+ * Maximum syntactic nesting (parentheses, calls, unary operators).
+ * Deeper input fails with {@link FormulaParseError} instead of
+ * overflowing the host stack in recursive descent. Excel caps
+ * nesting far below this; 256 leaves generous headroom.
+ */
+const MAX_NESTING = 256;
+
+/**
+ * Maximum AST depth after parsing. Operator chains build left-deep
+ * trees iteratively, so depth is checked separately from syntactic
+ * nesting; the evaluator and precedent walkers recurse over AST
+ * depth and stay well inside the host stack at this bound.
+ */
+const MAX_AST_DEPTH = 1024;
+
 class Parser {
   private readonly lexer: Lexer;
   private readonly origin: CellCoord;
+  private depth = 0;
 
   constructor(src: string, options: ParseOptions) {
     this.lexer = new Lexer(src);
@@ -76,6 +93,18 @@ class Parser {
 
   private advance(): void {
     this.lexer.next();
+  }
+
+  /** Enter one syntactic nesting level; fails past {@link MAX_NESTING}. */
+  private enter(): void {
+    this.depth += 1;
+    if (this.depth > MAX_NESTING) {
+      throw new FormulaParseError("formula nested too deeply", this.tok.pos);
+    }
+  }
+
+  private exit(): void {
+    this.depth -= 1;
   }
 
   private expect(kind: TokenKind): void {
@@ -100,6 +129,15 @@ class Parser {
   }
 
   private parseComparison(): Node {
+    this.enter();
+    try {
+      return this.parseComparisonInner();
+    } finally {
+      this.exit();
+    }
+  }
+
+  private parseComparisonInner(): Node {
     let left = this.parseConcat();
     while (this.tok.kind === T_OP) {
       const op = this.tok.text;
@@ -158,11 +196,21 @@ class Parser {
   private parseUnary(): Node {
     if (this.tok.kind === T_OP && this.tok.text === "-") {
       this.advance();
-      return { type: "unary", op: "-", operand: this.parseUnary() };
+      this.enter();
+      try {
+        return { type: "unary", op: "-", operand: this.parseUnary() };
+      } finally {
+        this.exit();
+      }
     }
     if (this.tok.kind === T_OP && this.tok.text === "+") {
       this.advance();
-      return { type: "unary", op: "+", operand: this.parseUnary() };
+      this.enter();
+      try {
+        return { type: "unary", op: "+", operand: this.parseUnary() };
+      } finally {
+        this.exit();
+      }
     }
     return this.parsePostfix();
   }
@@ -327,7 +375,12 @@ class Parser {
   private parseArrayElement(): Node {
     if (this.tok.kind === T_OP && this.tok.text === "-") {
       this.advance();
-      return { type: "unary", op: "-", operand: this.parseArrayElement() };
+      this.enter();
+      try {
+        return { type: "unary", op: "-", operand: this.parseArrayElement() };
+      } finally {
+        this.exit();
+      }
     }
     const kind = this.tok.kind;
     const text = this.tok.text;
@@ -742,9 +795,55 @@ function errorLiteral(text: string): CellValue | undefined {
   return isErrorCode(upper) && upper !== "#CYCLE!" ? err(upper) : undefined;
 }
 
+/** Child nodes of an AST node, for iterative traversals. */
+function astChildren(node: Node): readonly Node[] {
+  switch (node.type) {
+    case "unary":
+      return [node.operand];
+    case "binary":
+    case "intersect":
+      return [node.left, node.right];
+    case "union":
+      return node.parts;
+    case "call":
+    case "invoke":
+      return node.type === "call" ? node.args : [node.callee, ...node.args];
+    case "array":
+      return node.rows.flat();
+    case "literal":
+    case "reference":
+    case "range":
+    case "range3d":
+    case "spillref":
+    case "name":
+    case "structuredref":
+    case "missing":
+    case "error":
+      return [];
+  }
+}
+
+/** AST depth computed iteratively; left-deep chains cannot overflow. */
+function astDepth(root: Node): number {
+  let max = 0;
+  const stack: { node: Node; depth: number }[] = [{ node: root, depth: 1 }];
+  while (stack.length > 0) {
+    const item = stack.pop();
+    if (!item) break;
+    if (item.depth > max) max = item.depth;
+    if (max > MAX_AST_DEPTH) return max;
+    for (const child of astChildren(item.node)) {
+      stack.push({ node: child, depth: item.depth + 1 });
+    }
+  }
+  return max;
+}
+
 /**
  * Parse a formula body (without the leading "="). Error positions are
- * UTF-16 code-unit offsets into the formula string.
+ * UTF-16 code-unit offsets into the formula string. Syntactic
+ * nesting past 256 levels and AST depth past 1024 fail with
+ * {@link FormulaParseError} rather than overflowing the host stack.
  *
  * @example
  * ```ts
@@ -752,5 +851,9 @@ function errorLiteral(text: string): CellValue | undefined {
  * ```
  */
 export function parseFormula(src: string, options: ParseOptions = {}): Node {
-  return new Parser(src, options).parse();
+  const node = new Parser(src, options).parse();
+  if (astDepth(node) > MAX_AST_DEPTH) {
+    throw new FormulaParseError("formula nested too deeply", 0);
+  }
+  return node;
 }
