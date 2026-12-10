@@ -146,20 +146,21 @@ month and weekday names), and quoted literals.
 
 ## Lookup and reference
 
-| Function                                                                                         | Description                                              |
-| ------------------------------------------------------------------------------------------------ | -------------------------------------------------------- |
-| `COLUMN([reference])`                                                                            | Column number of a reference                             |
-| `COLUMNS(array)`                                                                                 | Column count                                             |
-| `HLOOKUP(lookup_value, table_array, row_index_num, [range_lookup])`                              | Horizontal lookup                                        |
-| `INDEX(array, row_num, [column_num], [area_num])`                                                | Element, row, or column; `area_num` selects a union area |
-| `INDIRECT(ref_text, [a1])`                                                                       | Reference named by text (volatile)                       |
-| `LOOKUP(lookup_value, lookup_vector, [result_vector])`                                           | Vector lookup                                            |
-| `MATCH(lookup_value, lookup_array, [match_type])`                                                | Position of a match                                      |
-| `OFFSET(reference, rows, cols, [height], [width])`                                               | Shifted reference (volatile)                             |
-| `ROW([reference])`                                                                               | Row number of a reference                                |
-| `ROWS(array)`                                                                                    | Row count                                                |
-| `VLOOKUP(lookup_value, table_array, col_index_num, [range_lookup])`                              | Vertical lookup                                          |
-| `XLOOKUP(lookup_value, lookup_array, return_array, [if_not_found], [match_mode], [search_mode])` | Exact/wildcard lookup with direction control             |
+| Function                                                                                         | Description                                                                                                        |
+| ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------ |
+| `COLUMN([reference])`                                                                            | Column number of a reference                                                                                       |
+| `COLUMNS(array)`                                                                                 | Column count                                                                                                       |
+| `HLOOKUP(lookup_value, table_array, row_index_num, [range_lookup])`                              | Horizontal lookup                                                                                                  |
+| `INDEX(array, row_num, [column_num], [area_num])`                                                | Element, row, or column; `area_num` selects a union area                                                           |
+| `INDIRECT(ref_text, [a1])`                                                                       | Reference named by text (volatile)                                                                                 |
+| `LOOKUP(lookup_value, lookup_vector, [result_vector])`                                           | Vector lookup                                                                                                      |
+| `MATCH(lookup_value, lookup_array, [match_type])`                                                | Position of a match                                                                                                |
+| `OFFSET(reference, rows, cols, [height], [width])`                                               | Shifted reference (volatile)                                                                                       |
+| `ROW([reference])`                                                                               | Row number of a reference                                                                                          |
+| `ROWS(array)`                                                                                    | Row count                                                                                                          |
+| `VLOOKUP(lookup_value, table_array, col_index_num, [range_lookup])`                              | Vertical lookup                                                                                                    |
+| `XLOOKUP(lookup_value, lookup_array, return_array, [if_not_found], [match_mode], [search_mode])` | Exact, approximate, or wildcard lookup; `match_mode` 0/-1/1/2, `search_mode` 1/-1/2/-2; multi-column returns spill |
+| `XMATCH(lookup_value, lookup_array, [match_mode], [search_mode])`                                | 1-based position of a match; same modes as `XLOOKUP`                                                               |
 
 ## Date and time
 

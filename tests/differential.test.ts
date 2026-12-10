@@ -253,6 +253,132 @@ const KNOWN_DIVERGENCES: Record<string, Divergence> = {
       "oracle: LibreOffice >FALSE criteria count numbers; Excel compares boolean cells only",
     expected: "1",
   },
+  // LibreOffice 24.2 implements neither XLOOKUP nor XMATCH; the
+  // modern workbook pins documented Excel semantics cell by cell.
+  "modern:Sheet1!A1": {
+    classification: "oracle: LibreOffice 24.2 lacks XLOOKUP/XMATCH",
+    expected: '"c"',
+  },
+  "modern:Sheet1!A2": {
+    classification: "oracle: LibreOffice 24.2 lacks XLOOKUP/XMATCH",
+    expected: '"b"',
+  },
+  "modern:Sheet1!A3": {
+    classification: "oracle: LibreOffice 24.2 lacks XLOOKUP/XMATCH",
+    expected: '"c"',
+  },
+  "modern:Sheet1!A4": {
+    classification: "oracle: LibreOffice 24.2 lacks XLOOKUP/XMATCH",
+    expected: "#N/A",
+  },
+  "modern:Sheet1!A5": {
+    classification: "oracle: LibreOffice 24.2 lacks XLOOKUP/XMATCH",
+    expected: "2",
+  },
+  "modern:Sheet1!A6": {
+    classification: "oracle: LibreOffice 24.2 lacks XLOOKUP/XMATCH",
+    expected: '"none"',
+  },
+  "modern:Sheet1!A7": {
+    classification: "oracle: LibreOffice 24.2 lacks XLOOKUP/XMATCH",
+    expected: '"s"',
+  },
+  "modern:Sheet1!A8": {
+    classification: "oracle: LibreOffice 24.2 lacks XLOOKUP/XMATCH",
+    expected: '"q"',
+  },
+  "modern:Sheet1!A9": {
+    classification: "oracle: LibreOffice 24.2 lacks XLOOKUP/XMATCH",
+    expected: '"c"',
+  },
+  "modern:Sheet1!A10": {
+    classification: "oracle: LibreOffice 24.2 lacks XLOOKUP/XMATCH",
+    expected: '"d"',
+  },
+  "modern:Sheet1!A11": {
+    classification: "oracle: LibreOffice 24.2 lacks XLOOKUP/XMATCH",
+    expected: '"y"',
+  },
+  "modern:Sheet1!A12": {
+    classification: "oracle: LibreOffice 24.2 lacks XLOOKUP/XMATCH",
+    expected: '"x"',
+  },
+  "modern:Sheet1!A13": {
+    classification: "oracle: LibreOffice 24.2 lacks XLOOKUP/XMATCH",
+    expected: "3",
+  },
+  "modern:Sheet1!A14": {
+    classification: "oracle: LibreOffice 24.2 lacks XLOOKUP/XMATCH",
+    expected: "2",
+  },
+  "modern:Sheet1!A15": {
+    classification: "oracle: LibreOffice 24.2 lacks XLOOKUP/XMATCH",
+    expected: "3",
+  },
+  "modern:Sheet1!A16": {
+    classification: "oracle: LibreOffice 24.2 lacks XLOOKUP/XMATCH",
+    expected: "4",
+  },
+  "modern:Sheet1!A17": {
+    classification: "oracle: LibreOffice 24.2 lacks XLOOKUP/XMATCH",
+    expected: "3",
+  },
+  "modern:Sheet1!A18": {
+    classification: "oracle: LibreOffice 24.2 lacks XLOOKUP/XMATCH",
+    expected: '"c"',
+  },
+  "modern:Sheet1!B18": {
+    classification: "oracle: LibreOffice 24.2 lacks XLOOKUP/XMATCH",
+    expected: "300",
+  },
+  "modern:Sheet1!A19": {
+    classification: "oracle: LibreOffice 24.2 lacks XLOOKUP/XMATCH",
+    expected: "#VALUE!",
+  },
+  "modern:Sheet1!A20": {
+    classification: "oracle: LibreOffice 24.2 lacks XLOOKUP/XMATCH",
+    expected: "#VALUE!",
+  },
+  "modern:Sheet1!A21": {
+    classification: "oracle: LibreOffice 24.2 lacks XLOOKUP/XMATCH",
+    expected: '"none"',
+  },
+  "modern:Sheet1!A22": {
+    classification: "oracle: LibreOffice 24.2 lacks XLOOKUP/XMATCH",
+    expected: '"y"',
+  },
+  "modern:Sheet1!A23": {
+    classification: "oracle: LibreOffice 24.2 lacks XLOOKUP/XMATCH",
+    expected: "#N/A",
+  },
+  "modern:Sheet1!A24": {
+    classification: "oracle: LibreOffice 24.2 lacks XLOOKUP/XMATCH",
+    expected: '"b"',
+  },
+  "modern:Sheet1!B24": {
+    classification: "oracle: LibreOffice 24.2 lacks XLOOKUP/XMATCH",
+    expected: '"d"',
+  },
+  "modern:Sheet1!A25": {
+    classification: "oracle: LibreOffice 24.2 lacks XLOOKUP/XMATCH",
+    expected: "2",
+  },
+  "modern:Sheet1!A26": {
+    classification: "oracle: LibreOffice 24.2 lacks XLOOKUP/XMATCH",
+    expected: "4",
+  },
+  "modern:Sheet1!A27": {
+    classification: "oracle: LibreOffice 24.2 lacks XLOOKUP/XMATCH",
+    expected: '"c"',
+  },
+  "modern:Sheet1!A28": {
+    classification: "oracle: LibreOffice 24.2 lacks XLOOKUP/XMATCH",
+    expected: "7",
+  },
+  "modern:Sheet1!B28": {
+    classification: "oracle: LibreOffice 24.2 lacks XLOOKUP/XMATCH",
+    expected: "8",
+  },
 };
 
 function valuesMatch(actual: CellValue, expected: CellValue): boolean {
@@ -631,6 +757,53 @@ describe("spec-derived dynamic-array cases (Excel semantics)", () => {
     expect(grid(wb, "D2", 4, 1)).toEqual([["30"], ["10"], ["20"], ["10"]]);
     wb.setFormula("Sheet1", "D7", "SUM(A1:A4*2)");
     expect(describeValue(wb.getValue("Sheet1", "D7"))).toBe("14");
+  });
+});
+
+describe("spec-derived XLOOKUP and XMATCH cases (Excel semantics)", () => {
+  // LibreOffice 24.2 implements neither function; these cases pin
+  // the spill behavior documented by Microsoft.
+  it("XLOOKUP spills a multi-column return row and obstructs", () => {
+    const wb = new Workbook();
+    const sheet = wb.sheet("Sheet1");
+    sheet.setCell("A1", 10);
+    sheet.setCell("A2", 20);
+    sheet.setCell("B1", "a");
+    sheet.setCell("B2", "b");
+    sheet.setCell("C1", 100);
+    sheet.setCell("C2", 200);
+    sheet.setFormula("E1", "XLOOKUP(20,A1:A2,B1:C2)");
+    expect(sheet.getValue("E1")).toEqual({ kind: "string", value: "b" });
+    expect(sheet.getNumber("F1")).toBe(200);
+    sheet.setCell("F1", 9);
+    expect(sheet.getValue("E1")).toEqual({ kind: "error", code: "#SPILL!" });
+  });
+
+  it("XMATCH spills positions for an array lookup value", () => {
+    const wb = new Workbook();
+    const sheet = wb.sheet("Sheet1");
+    sheet.setCell("A1", 10);
+    sheet.setCell("A2", 20);
+    sheet.setCell("A3", 30);
+    sheet.setFormula("C1", "XMATCH({30;10},A1:A3)");
+    expect(sheet.getNumber("C1")).toBe(3);
+    expect(sheet.getNumber("C2")).toBe(1);
+  });
+
+  it("XLOOKUP array lookup composes with a multi-column return", () => {
+    const wb = new Workbook();
+    const sheet = wb.sheet("Sheet1");
+    sheet.setCell("A1", 10);
+    sheet.setCell("A2", 20);
+    sheet.setCell("B1", "a");
+    sheet.setCell("B2", "b");
+    sheet.setCell("C1", 100);
+    sheet.setCell("C2", 200);
+    sheet.setFormula("E1", "XLOOKUP({20;10},A1:A2,B1:C2)");
+    expect(sheet.getValue("E1")).toEqual({ kind: "string", value: "b" });
+    expect(sheet.getNumber("F1")).toBe(200);
+    expect(sheet.getValue("E2")).toEqual({ kind: "string", value: "a" });
+    expect(sheet.getNumber("F2")).toBe(100);
   });
 });
 

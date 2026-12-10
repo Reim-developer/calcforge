@@ -36,6 +36,7 @@ const XLFN_FUNCTIONS = new Set([
   "SWITCH",
   "TEXTJOIN",
   "XLOOKUP",
+  "XMATCH",
 ]);
 
 /**

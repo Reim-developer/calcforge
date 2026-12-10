@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Added
+
+- XMATCH with the full XLOOKUP mode set (exact, next-smaller,
+  next-larger, wildcard; forward, reverse, and binary search).
+  XLOOKUP is completed to match: binary search modes, invalid
+  modes rejected with `#VALUE!`, type-strict exact matching with
+  wildcards only in wildcard mode, multi-column return arrays
+  spilling a row, and array lookup values spilling one result
+  per element.
+
 ### Changed
 
 - Criteria matching now follows Excel's criteria semantics

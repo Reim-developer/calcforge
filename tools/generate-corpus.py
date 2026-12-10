@@ -333,6 +333,54 @@ WORKBOOKS: dict[str, dict[str, dict[str, object]]] = {
             "E1": '=""', "E2": "=E1", "E3": "=COUNT(E1)", "E4": "=COUNTA(E1)",
         },
     },
+    # Modern lookup: XLOOKUP and XMATCH. LibreOffice 24.2 implements
+    # neither; cached values are #NAME? and the differential gate
+    # classifies every cell against documented Excel semantics.
+    "modern": {
+        "Data": {
+            "A1": 10, "A2": 20, "A3": 30, "A4": 40, "A5": 50,
+            "B1": "a", "B2": "b", "B3": "c", "B4": "d", "B5": "e",
+            "C1": 100, "C2": 200, "C3": 300, "C4": 400, "C5": 500,
+            "D1": 50, "D2": 40, "D3": 30, "D4": 20, "D5": 10,
+            "E1": "v", "E2": "w", "E3": "x", "E4": "y", "E5": "z",
+            "F1": "apple", "F2": "banana", "F3": "cherry", "F4": "date",
+            "G1": 1, "G2": 2, "G3": 3, "G4": 4,
+            "H1": 1, "H2": 2, "H3": 2, "H4": 2, "H5": 3,
+            "I1": "p", "I2": "q", "I3": "r", "I4": "s", "I5": "t",
+            "J1": 1, "J3": 3, "K1": "x", "K2": "y", "K3": "z",
+            "A7": 1, "B7": 2, "C7": 3, "D7": 4, "E7": 5,
+            "A8": "a", "B8": "b", "C8": "c", "D8": "d", "E8": "e",
+        },
+        "Sheet1": {
+            "A1": "=XLOOKUP(30,Data!A1:A5,Data!B1:B5)",
+            "A2": '=XLOOKUP(25,Data!A1:A5,Data!B1:B5,"none",-1)',
+            "A3": '=XLOOKUP(25,Data!A1:A5,Data!B1:B5,"none",1)',
+            "A4": "=XLOOKUP(99,Data!A1:A5,Data!B1:B5)",
+            "A5": '=XLOOKUP("b*",Data!F1:F4,Data!G1:G4,"none",2)',
+            "A6": '=XLOOKUP("b*",Data!F1:F4,Data!G1:G4,"none",0)',
+            "A7": '=XLOOKUP(2,Data!H1:H5,Data!I1:I5,"none",0,-1)',
+            "A8": '=XLOOKUP(2,Data!H1:H5,Data!I1:I5,"none",0,1)',
+            "A9": '=XLOOKUP(35,Data!A1:A5,Data!B1:B5,"none",-1,2)',
+            "A10": '=XLOOKUP(35,Data!A1:A5,Data!B1:B5,"none",1,2)',
+            "A11": '=XLOOKUP(25,Data!D1:D5,Data!E1:E5,"none",-1,-2)',
+            "A12": '=XLOOKUP(25,Data!D1:D5,Data!E1:E5,"none",1,-2)',
+            "A13": "=XMATCH(30,Data!A1:A5)",
+            "A14": "=XMATCH(25,Data!A1:A5,-1)",
+            "A15": "=XMATCH(25,Data!A1:A5,1)",
+            "A16": "=XMATCH(2,Data!H1:H5,0,-1)",
+            "A17": '=XMATCH("c*",Data!F1:F4,2)',
+            "A18": ("array", "A18:B18", "=XLOOKUP(30,Data!A1:A5,Data!B1:C5)"),
+            "A19": "=XLOOKUP(30,Data!A1:A4,Data!B1:B5)",
+            "A20": '=XLOOKUP(30,Data!A1:A5,Data!B1:B5,"none",3)',
+            "A21": '=XLOOKUP(0,Data!A1:A5,Data!B1:B5,"none")',
+            "A22": "=XLOOKUP(0,Data!J1:J3,Data!K1:K3)",
+            "A23": "=XMATCH(99,Data!A1:A5)",
+            "A24": ("array", "A24:B24", "=XLOOKUP({20,40},Data!A1:A5,Data!B1:B5)"),
+            "A25": ("array", "A25:A26", "=XMATCH({20;40},Data!A1:A5)"),
+            "A27": "=XLOOKUP(3,Data!A7:E7,Data!A8:E8)",
+            "A28": ("array", "A28:B28", "=XLOOKUP(99,Data!A1:A5,Data!B1:B5,{7,8})"),
+        },
+    },
     # Criteria family: wildcards, escapes, relational criteria over
     # mixed-type ranges, date criteria, dimension errors, SUMIF
     # sum-range resizing, and array criteria.
@@ -393,7 +441,7 @@ WORKBOOKS: dict[str, dict[str, dict[str, object]]] = {
 XLFN_FUNCTIONS = [
     "IFS", "SWITCH", "XOR", "IFNA", "XLOOKUP", "STDEV.S", "STDEV.P",
     "VAR.S", "VAR.P", "RANK.EQ", "PERCENTILE.INC", "MAXIFS", "MINIFS",
-    "DAYS", "TEXTJOIN", "CONCAT",
+    "DAYS", "TEXTJOIN", "CONCAT", "XMATCH",
 ]
 
 

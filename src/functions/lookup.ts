@@ -28,7 +28,7 @@ import {
 } from "@/engine/types";
 import { collectPrecedents, type Node } from "@/parser/ast";
 import { wildcardEqual } from "./criteria";
-import { defineFunction, defineLazyFunction, type FunctionDef } from "./registry";
+import { defineFunction, defineLazyFunction, type EvalContext, type FunctionDef } from "./registry";
 
 function collectNameNodes(node: Node): Extract<Node, { type: "name" }>[] {
   const out: Extract<Node, { type: "name" }>[] = [];
@@ -111,6 +111,155 @@ function approxMatch(values: readonly CellValue[], target: CellValue): number {
     else if (typeof c === "number" && c > 0) break;
   }
   return best;
+}
+
+/**
+ * XLOOKUP/XMATCH equality: type-strict (text never equals a
+ * number), text case-insensitive, an empty cell equals numeric 0
+ * (and an empty lookup value). Wildcard mode matches text targets
+ * as patterns.
+ */
+function xlookupEqual(cell: CellValue, target: CellValue, wildcard: boolean): boolean {
+  if (cell.kind === "error" || target.kind === "error") return false;
+  if (cell.kind === "empty") {
+    return target.kind === "empty" || (target.kind === "number" && target.value === 0);
+  }
+  if (target.kind === "empty") return cell.kind === "number" && cell.value === 0;
+  if (wildcard && target.kind === "string") return wildcardEqual(target.value, cell);
+  if (cell.kind === "string" && target.kind === "string") {
+    return cell.value.toUpperCase() === target.value.toUpperCase();
+  }
+  if (cell.kind !== target.kind) return false;
+  return cell.value === target.value;
+}
+
+/** Comparison for approximate/binary search; errors sort last. */
+function searchCompare(cell: CellValue, target: CellValue): number {
+  if (cell.kind === "error" || target.kind === "error") return 1;
+  const c = compareValues(cell, target);
+  return typeof c === "number" ? c : 1;
+}
+
+/**
+ * Shared XLOOKUP/XMATCH search. Returns the 0-based index of the
+ * match, or -1. Binary modes (2, -2) assume sorted input per the
+ * Excel contract; on sorted input they return the same index as
+ * the corresponding linear search.
+ */
+function searchIndex(
+  values: readonly CellValue[],
+  target: CellValue,
+  matchMode: number,
+  searchMode: number,
+): number {
+  const wildcard = matchMode === 2;
+  if (searchMode === 2 || searchMode === -2) {
+    return binarySearchIndex(values, target, matchMode, searchMode === 2);
+  }
+  const order = searchMode === -1 ? [...values.keys()].reverse() : [...values.keys()];
+  if (matchMode === 0 || matchMode === 2) {
+    for (const i of order) {
+      const v = values[i];
+      if (v && xlookupEqual(v, target, wildcard)) return i;
+    }
+    return -1;
+  }
+  let bestIdx = -1;
+  let bestValue: CellValue | undefined;
+  for (const i of order) {
+    const v = values[i];
+    if (!v || v.kind === "error") continue;
+    const c = searchCompare(v, target);
+    if (matchMode === -1 && c <= 0) {
+      if (bestValue === undefined || searchCompare(v, bestValue) > 0) {
+        bestValue = v;
+        bestIdx = i;
+      }
+    }
+    if (matchMode === 1 && c >= 0) {
+      if (bestValue === undefined || searchCompare(v, bestValue) < 0) {
+        bestValue = v;
+        bestIdx = i;
+      }
+    }
+  }
+  return bestIdx;
+}
+
+function binarySearchIndex(
+  values: readonly CellValue[],
+  target: CellValue,
+  matchMode: number,
+  ascending: boolean,
+): number {
+  const n = values.length;
+  const cmpAt = (i: number): number => {
+    const v = values[i];
+    return v ? searchCompare(v, target) : 1;
+  };
+  // First index whose comparison is >= 0 (ascending) or <= 0
+  // (descending): the boundary between smaller and larger values.
+  let lo = 0;
+  let hi = n;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    const c = cmpAt(mid);
+    if (ascending ? c < 0 : c > 0) lo = mid + 1;
+    else hi = mid;
+  }
+  const boundary = lo;
+  const exactAt = (i: number): boolean => {
+    const v = values[i];
+    return v !== undefined && xlookupEqual(v, target, matchMode === 2);
+  };
+  // Scan the equal-comparison run at the boundary for an exact
+  // match (covers blanks comparing equal to "" targets).
+  for (let i = boundary; i < n && cmpAt(i) === 0; i += 1) {
+    if (exactAt(i)) return i;
+  }
+  if (matchMode === 0 || matchMode === 2) return -1;
+  // An equal-comparison run without an exact match (for example a
+  // blank against a "" target) still qualifies as <= and >=.
+  if (boundary < n && cmpAt(boundary) === 0) return boundary;
+  // First index of the equal-value group ending at `end`.
+  const groupStart = (end: number): number => {
+    const groupValue = values[end];
+    let i = end;
+    while (i > 0) {
+      const prev = values[i - 1];
+      if (!prev || !groupValue || searchCompare(prev, groupValue) !== 0) break;
+      i -= 1;
+    }
+    return i;
+  };
+  if (matchMode === -1) {
+    // Largest value <= target: the first element of the group just
+    // before the boundary (ascending), or the boundary element
+    // itself (descending).
+    if (ascending) {
+      if (boundary === 0) return -1;
+      return groupStart(boundary - 1);
+    }
+    return boundary < n ? boundary : -1;
+  }
+  // matchMode 1: smallest value >= target.
+  if (ascending) return boundary < n ? boundary : -1;
+  if (boundary === 0) return -1;
+  return groupStart(boundary - 1);
+}
+
+/** Parse an XLOOKUP/XMATCH mode argument; undefined when invalid. */
+function modeArg(
+  ctx: EvalContext,
+  node: Node | undefined,
+  allowed: readonly number[],
+  fallback: number,
+): number | undefined {
+  if (!node || node.type === "missing") return fallback;
+  const v = toNumber(scalarize(ctx.evaluate(node), ctx.originRow, ctx.originCol));
+  if (v.kind !== "number") return undefined;
+  const mode = Math.trunc(v.value);
+  return allowed.includes(mode) ? mode : undefined;
 }
 
 export const lookupFunctions: FunctionDef[] = [
@@ -348,60 +497,117 @@ export const lookupFunctions: FunctionDef[] = [
       const [targetNode, lookupNode, returnNode, ifNotFoundNode, matchModeNode, searchModeNode] =
         args;
       if (!targetNode || !lookupNode || !returnNode) return VALUE_ERR;
-      const target = scalarize(ctx.evaluate(targetNode), ctx.originRow, ctx.originCol);
-      if (target.kind === "error") return target;
+      const matchMode = modeArg(ctx, matchModeNode, [0, -1, 1, 2], 0);
+      const searchMode = modeArg(ctx, searchModeNode, [1, -1, 2, -2], 1);
+      if (matchMode === undefined || searchMode === undefined) return VALUE_ERR;
       const lookupEval = ctx.evaluate(lookupNode);
       const returnEval = ctx.evaluate(returnNode);
-      if (lookupEval.kind !== "range" || returnEval.kind !== "range") return VALUE_ERR;
-      const matchMode = matchModeNode
-        ? (() => {
-            const v = scalarize(ctx.evaluate(matchModeNode), ctx.originRow, ctx.originCol);
-            return v.kind === "number" ? Math.trunc(v.value) : 0;
-          })()
-        : 0;
-      const searchMode = searchModeNode
-        ? (() => {
-            const v = scalarize(ctx.evaluate(searchModeNode), ctx.originRow, ctx.originCol);
-            return v.kind === "number" ? Math.trunc(v.value) : 1;
-          })()
-        : 1;
-      const vertical = lookupEval.cols === 1;
-      const values = vertical ? columnOf(lookupEval, 0) : rowOf(lookupEval, 0);
-      const order = searchMode === -1 ? [...values.keys()].reverse() : [...values.keys()];
-      let found = -1;
-      if (matchMode === 0 || matchMode === 2) {
-        for (const i of order) {
-          const v = values[i];
-          if (v && valuesEqualLoose(v, target)) {
-            found = i;
-            break;
+      if (lookupEval.kind === "error") return lookupEval;
+      if (returnEval.kind === "error") return returnEval;
+      const lookup: RangeValue = asRange(lookupEval, ctx.originRow, ctx.originCol);
+      const ret: RangeValue = asRange(returnEval, ctx.originRow, ctx.originCol);
+      const vertical = lookup.cols === 1;
+      if (!vertical && lookup.rows !== 1) return VALUE_ERR;
+      const axisLength = vertical ? lookup.rows : lookup.cols;
+      if ((vertical ? ret.rows : ret.cols) !== axisLength) return VALUE_ERR;
+      const values = vertical ? columnOf(lookup, 0) : rowOf(lookup, 0);
+      const width = vertical ? ret.cols : ret.rows;
+      const notFound = (): EvalValue =>
+        ifNotFoundNode && ifNotFoundNode.type !== "missing" ? ctx.evaluate(ifNotFoundNode) : NA_ERR;
+      const lookupOne = (target: CellValue): CellValue[] | EvalValue => {
+        if (target.kind === "error") return target;
+        const found = searchIndex(values, target, matchMode, searchMode);
+        if (found < 0) {
+          const fallback = notFound();
+          if (fallback.kind === "range") return fallback;
+          return [fallback];
+        }
+        const out: CellValue[] = [];
+        for (let k = 0; k < width; k += 1) {
+          out.push(vertical ? rangeAt(ret, found, k) : rangeAt(ret, k, found));
+        }
+        return out;
+      };
+      const targetEval = ctx.evaluate(targetNode);
+      if (targetEval.kind === "error") return targetEval;
+      if (targetEval.kind !== "range" || targetEval.rows * targetEval.cols === 1) {
+        const target = scalarize(targetEval, ctx.originRow, ctx.originCol);
+        const result = lookupOne(target);
+        if (!Array.isArray(result)) return result;
+        if (result.length === 1) return result[0] ?? NA_ERR;
+        return vertical
+          ? makeRange(1, width, result, ctx.originRow, ctx.originCol)
+          : makeRange(width, 1, result, ctx.originRow, ctx.originCol);
+      }
+      // Array lookup value: one result row (or column) per target,
+      // composed in the target's shape.
+      const results: CellValue[][] = [];
+      for (const target of targetEval.values) {
+        const result = lookupOne(target);
+        if (!Array.isArray(result)) return result;
+        if (result.length === 1 && width > 1) {
+          results.push([result[0] ?? NA_ERR, ...new Array<CellValue>(width - 1).fill(NA_ERR)]);
+        } else {
+          results.push(result);
+        }
+      }
+      const out: CellValue[] = [];
+      if (vertical) {
+        for (let r = 0; r < targetEval.rows; r += 1) {
+          for (let c = 0; c < targetEval.cols; c += 1) {
+            out.push(...(results[r * targetEval.cols + c] ?? []));
           }
         }
-      } else if (matchMode === -1 || matchMode === 1) {
-        let bestIdx = -1;
-        let bestCmp: number | undefined;
-        for (const i of order) {
-          const v = values[i];
-          if (!v || v.kind === "error" || v.kind === "empty") continue;
-          const c = compareValues(v, target);
-          if (typeof c !== "number") continue;
-          if (matchMode === -1 && c <= 0 && (bestCmp === undefined || c > bestCmp)) {
-            bestCmp = c;
-            bestIdx = i;
-          }
-          if (matchMode === 1 && c >= 0 && (bestCmp === undefined || c < bestCmp)) {
-            bestCmp = c;
-            bestIdx = i;
+        return makeRange(
+          targetEval.rows,
+          targetEval.cols * width,
+          out,
+          ctx.originRow,
+          ctx.originCol,
+        );
+      }
+      for (let r = 0; r < targetEval.rows; r += 1) {
+        for (let k = 0; k < width; k += 1) {
+          for (let c = 0; c < targetEval.cols; c += 1) {
+            out.push(results[r * targetEval.cols + c]?.[k] ?? NA_ERR);
           }
         }
-        found = bestIdx;
       }
-      if (found < 0) {
-        return ifNotFoundNode
-          ? scalarize(ctx.evaluate(ifNotFoundNode), ctx.originRow, ctx.originCol)
-          : NA_ERR;
+      return makeRange(targetEval.rows * width, targetEval.cols, out, ctx.originRow, ctx.originCol);
+    },
+  }),
+  defineLazyFunction({
+    name: "XMATCH",
+    minArgs: 2,
+    maxArgs: 4,
+    impl: (ctx, args) => {
+      const [targetNode, arrayNode, matchModeNode, searchModeNode] = args;
+      if (!targetNode || !arrayNode) return VALUE_ERR;
+      const matchMode = modeArg(ctx, matchModeNode, [0, -1, 1, 2], 0);
+      const searchMode = modeArg(ctx, searchModeNode, [1, -1, 2, -2], 1);
+      if (matchMode === undefined || searchMode === undefined) return VALUE_ERR;
+      const arrayEval = ctx.evaluate(arrayNode);
+      if (arrayEval.kind === "error") return arrayEval;
+      const array: RangeValue = asRange(arrayEval, ctx.originRow, ctx.originCol);
+      if (array.rows !== 1 && array.cols !== 1) return VALUE_ERR;
+      const values = array.cols === 1 ? columnOf(array, 0) : rowOf(array, 0);
+      const matchOne = (target: CellValue): CellValue => {
+        if (target.kind === "error") return target;
+        const found = searchIndex(values, target, matchMode, searchMode);
+        return found < 0 ? NA_ERR : num(found + 1);
+      };
+      const targetEval = ctx.evaluate(targetNode);
+      if (targetEval.kind === "error") return targetEval;
+      if (targetEval.kind !== "range" || targetEval.rows * targetEval.cols === 1) {
+        return matchOne(scalarize(targetEval, ctx.originRow, ctx.originCol));
       }
-      return vertical ? rangeAt(returnEval, found, 0) : rangeAt(returnEval, 0, found);
+      return makeRange(
+        targetEval.rows,
+        targetEval.cols,
+        targetEval.values.map(matchOne),
+        ctx.originRow,
+        ctx.originCol,
+      );
     },
   }),
   defineLazyFunction({
