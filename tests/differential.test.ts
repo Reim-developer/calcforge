@@ -1305,28 +1305,28 @@ describe("spec-derived LET/LAMBDA cases (Excel semantics)", () => {
 
   it("BYROW and BYCOL pass rows/columns; array results are #VALUE!", () => {
     const wb = base();
-    wb.setFormula("Sheet1", "D1", "BYROW(A1:B4,LAMBDA(r,SUM(r)))");
+    wb.setFormula("Sheet1", "D1", "BYROW(A1:B4,LAMBDA(row,SUM(row)))");
     expect(column(wb, "D1", 4)).toEqual(["13", "21", "32", "44"]);
-    wb.setFormula("Sheet1", "F1", "BYCOL(A1:B4,LAMBDA(c,MAX(c)))");
+    wb.setFormula("Sheet1", "F1", "BYCOL(A1:B4,LAMBDA(col,MAX(col)))");
     expect(val(wb, "F1")).toBe("4");
     expect(val(wb, "G1")).toBe("40");
-    wb.setFormula("Sheet1", "F2", "BYROW(A1:A4,LAMBDA(r,r))");
+    wb.setFormula("Sheet1", "F2", "BYROW(A1:A4,LAMBDA(row,row))");
     expect(column(wb, "F2", 4)).toEqual(["3", "1", "2", "4"]);
-    wb.setFormula("Sheet1", "H1", "BYROW(A1:B4,LAMBDA(r,r))");
+    wb.setFormula("Sheet1", "H1", "BYROW(A1:B4,LAMBDA(row,row))");
     expect(column(wb, "H1", 4)).toEqual(["#VALUE!", "#VALUE!", "#VALUE!", "#VALUE!"]);
   });
 
   it("MAKEARRAY uses 1-based indices and the shared cell cap", () => {
     const wb = base();
-    wb.setFormula("Sheet1", "D1", "MAKEARRAY(2,3,LAMBDA(r,c,r*c))");
+    wb.setFormula("Sheet1", "D1", "MAKEARRAY(2,3,LAMBDA(rr,cc,rr*cc))");
     expect(val(wb, "D1")).toBe("1");
     expect(val(wb, "E1")).toBe("2");
     expect(val(wb, "F1")).toBe("3");
     expect(val(wb, "D2")).toBe("2");
     expect(val(wb, "F2")).toBe("6");
-    wb.setFormula("Sheet1", "D4", "MAKEARRAY(0,3,LAMBDA(r,c,r*c))");
+    wb.setFormula("Sheet1", "D4", "MAKEARRAY(0,3,LAMBDA(rr,cc,rr*cc))");
     expect(val(wb, "D4")).toBe("#VALUE!");
-    wb.setFormula("Sheet1", "D5", "MAKEARRAY(4000,3000,LAMBDA(r,c,r*c))");
+    wb.setFormula("Sheet1", "D5", "MAKEARRAY(4000,3000,LAMBDA(rr,cc,rr*cc))");
     expect(val(wb, "D5")).toBe("#VALUE!");
   });
 

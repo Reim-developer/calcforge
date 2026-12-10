@@ -44,7 +44,7 @@ console.log(
 ); // 10, 30, 60
 
 // BYROW computes revenue per row: price times quantity.
-sheet.setFormula("F1", "BYROW(A1:B3,LAMBDA(r,INDEX(r,1)*INDEX(r,2)))");
+sheet.setFormula("F1", "BYROW(A1:B3,LAMBDA(row,INDEX(row,1)*INDEX(row,2)))");
 console.log(
   `Row revenues (BYROW): ${sheet.getNumber("F1")}, ${sheet.getNumber("F2")}, ${sheet.getNumber("F3")}`,
 ); // 20, 60, 120

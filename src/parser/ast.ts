@@ -130,8 +130,7 @@ export function letShape(args: readonly Node[]): LetShape | undefined {
     const nameNode = args[i];
     const value = args[i + 1];
     if (!nameNode || !value) return undefined;
-    const name =
-      nameNode.type === "name" && isValidLocalName(nameNode.name) ? nameNode.name : "";
+    const name = nameNode.type === "name" && isValidLocalName(nameNode.name) ? nameNode.name : "";
     bindings.push({ name, value });
   }
   const body = args[args.length - 1];
