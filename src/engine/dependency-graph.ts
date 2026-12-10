@@ -116,6 +116,10 @@ export class DependencyGraph {
         case "union":
           for (const p of n.parts) walk(p);
           break;
+        case "invoke":
+          walk(n.callee);
+          for (const a of n.args) walk(a);
+          break;
         case "array":
           for (const r of n.rows) for (const c of r) walk(c);
           break;

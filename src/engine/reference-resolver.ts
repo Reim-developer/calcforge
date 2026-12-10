@@ -70,6 +70,7 @@ export function isReferenceLike(node: Node): boolean {
     case "array":
     case "missing":
     case "error":
+    case "invoke":
       return false;
   }
 }

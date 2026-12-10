@@ -184,6 +184,14 @@ class Parser {
   private parseRefExpr(): Node {
     let node = this.applySpillPostfix(this.parsePrimary());
     for (;;) {
+      // Invocation of a computed callee binds tightest:
+      // LAMBDA(x,x+1)(5), Sheet1!A1(5). Whitespace before the
+      // parenthesis keeps the intersection reading instead.
+      if (this.tok.kind === T_LPAREN && !this.tok.wsBefore) {
+        this.advance();
+        node = { type: "invoke", callee: node, args: this.parseCallArgs() };
+        continue;
+      }
       // LibreOffice writes the union operator as "~" in XLSX formulas.
       if (this.tok.kind === T_TILDE && isRefLikeNode(node)) {
         const pos = this.tok.pos;
@@ -337,26 +345,32 @@ class Parser {
     throw new FormulaParseError("invalid array constant element", pos);
   }
 
+  /** Parse a call argument list; the opening parenthesis is consumed. */
+  private parseCallArgs(): Node[] {
+    const args: Node[] = [];
+    if (this.kind() !== T_RPAREN) {
+      for (;;) {
+        if (this.kind() === T_COMMA || this.kind() === T_RPAREN) {
+          args.push({ type: "missing" });
+        } else {
+          args.push(this.parseComparison());
+        }
+        if (this.kind() === T_COMMA) {
+          this.advance();
+          continue;
+        }
+        break;
+      }
+    }
+    this.expect(T_RPAREN);
+    return args;
+  }
+
   private parseIdent(text: string): Node {
     // Function call?
     if (this.kind() === T_LPAREN) {
       this.advance();
-      const args: Node[] = [];
-      if (this.kind() !== T_RPAREN) {
-        for (;;) {
-          if (this.kind() === T_COMMA || this.kind() === T_RPAREN) {
-            args.push({ type: "missing" });
-          } else {
-            args.push(this.parseComparison());
-          }
-          if (this.kind() === T_COMMA) {
-            this.advance();
-            continue;
-          }
-          break;
-        }
-      }
-      this.expect(T_RPAREN);
+      const args = this.parseCallArgs();
       const canonical = text
         .toUpperCase()
         .replace(/^_XLFN\._XLWS\./, "")
@@ -707,6 +721,7 @@ function isRefLikeNode(node: Node): boolean {
     case "structuredref":
     case "name":
     case "call":
+    case "invoke":
     case "intersect":
     case "union":
       return true;

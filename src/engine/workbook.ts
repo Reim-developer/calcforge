@@ -450,7 +450,7 @@ export class Workbook implements WorkbookReader {
     rec.literal = EMPTY;
     try {
       rec.ast = parseFormula(body, { origin: coord });
-      rec.precedents = collectPrecedents(rec.ast);
+      rec.precedents = collectPrecedents(rec.ast, coord);
       rec.dynamicPrecedents = undefined;
       rec.parseError = false;
       rec.volatile = this.graph.astIsVolatile(rec.ast);
