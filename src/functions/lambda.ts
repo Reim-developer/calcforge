@@ -14,7 +14,7 @@
  * remaining elements still compute.
  */
 import { lambdaShape, letShape, type Node } from "@/parser/ast";
-import { broadcastPick, broadcastShape, scalarize, toNumber } from "@/engine/coercion";
+import { broadcastPick, broadcastShape, isError, scalarize, toNumber } from "@/engine/coercion";
 import { Environment, isOmitted, type LambdaValue } from "@/engine/environment";
 import {
   asRange,
@@ -89,6 +89,15 @@ function elementResult(v: EvalValue): CellValue {
   return v;
 }
 
+/**
+ * One BYROW/BYCOL element: like elementResult, except a multi-value
+ * array result is #VALUE! (Excel) rather than #CALC!.
+ */
+function byRowColResult(v: EvalValue): CellValue {
+  if (v.kind === "range" && !(v.rows === 1 && v.cols === 1)) return VALUE_ERR;
+  return elementResult(v);
+}
+
 const letFn = defineLazyFunction({
   name: "LET",
   minArgs: 3,
@@ -98,7 +107,16 @@ const letFn = defineLazyFunction({
     let env = ctx.env ?? Environment.empty();
     for (const binding of shape.bindings) {
       if (binding.name === "") return NAME_ERR;
-      const value = evaluateIn(ctx, binding.value, env);
+      let value = evaluateIn(ctx, binding.value, env);
+      // LET evaluates every binding (Excel semantics): a scalar
+      // error result propagates even when the name is never read.
+      // An array binding that merely contains errors binds fine.
+      if (isError(value)) return value;
+      if (value.kind === "lambda") {
+        // A LET-bound lambda may call itself by name: the binding
+        // is in scope inside its own LAMBDA value.
+        value = value.env.withSelf(binding.name, value);
+      }
       env = env.child([[binding.name, { value, isParam: false }]]);
     }
     return evaluateIn(ctx, shape.body, env);
@@ -264,7 +282,7 @@ const byRowFn = defineLazyFunction({
       }
       const row = makeRange(1, array.cols, rowValues, array.originRow + r, array.originCol, array.sheet);
       const result = invoke(ctx, lambda, [row]);
-      values.push(result.kind === "range" ? VALUE_ERR : elementResult(result));
+      values.push(byRowColResult(result));
     }
     return makeRange(array.rows, 1, values, ctx.originRow, ctx.originCol);
   },
@@ -288,7 +306,7 @@ const byColFn = defineLazyFunction({
       }
       const col = makeRange(array.rows, 1, colValues, array.originRow, array.originCol + c, array.sheet);
       const result = invoke(ctx, lambda, [col]);
-      values.push(result.kind === "range" ? VALUE_ERR : elementResult(result));
+      values.push(byRowColResult(result));
     }
     return makeRange(1, array.cols, values, ctx.originRow, ctx.originCol);
   },

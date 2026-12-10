@@ -66,6 +66,22 @@ export class Environment {
     return new Environment(this, frame);
   }
 
+  /**
+   * A copy of `lambda` whose captured environment is this
+   * environment extended with the lambda bound under `name`
+   * (LET self-reference): the lambda body can call itself by
+   * name while keeping its original captures. The frame is
+   * filled before the lambda escapes, so the chain stays
+   * immutable in use.
+   */
+  withSelf(name: string, lambda: LambdaValue): LambdaValue {
+    const frame = new Map<string, Binding>();
+    const env = new Environment(this, frame);
+    const self: LambdaValue = { ...lambda, env };
+    frame.set(name.toUpperCase(), { value: self, isParam: false });
+    return self;
+  }
+
   /** The binding for a name, innermost frame first. */
   lookup(name: string): Binding | undefined {
     const key = name.toUpperCase();
