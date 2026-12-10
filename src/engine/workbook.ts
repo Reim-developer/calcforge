@@ -327,6 +327,32 @@ export class Workbook implements WorkbookReader {
       const seen = new Set<string>();
       if (sheetMap) {
         const records = [...sheetMap.values()].sort((a, b) => a.row - b.row || a.col - b.col);
+        // Array ranges by anchor key. A spill-cycle anchor
+        // carries its attempt rectangle only when its claim
+        // covers the whole rectangle: with genuine content
+        // inside the rectangle, the reader's covered-cell
+        // skipping would swallow that content, so the anchor
+        // writes no array range and its projection cells are
+        // omitted instead (the anchor formula recreates
+        // them; the content cells load as themselves).
+        const arrayRefByKey = new Map<string, string>();
+        for (const rec of records) {
+          const rect =
+            rec.spill && rec.spill.rows * rec.spill.cols > 1
+              ? rec.spill
+              : rec.spillCycle && rec.spillAttempt
+                ? rec.spillAttempt
+                : undefined;
+          if (!rect) continue;
+          if (rec.spillCycle) {
+            const claimed = this.spills.ownedCells(rec, rect).size;
+            if (claimed !== rect.rows * rect.cols - 1) continue;
+          }
+          arrayRefByKey.set(
+            cellKey(name, rec.row, rec.col),
+            `${coordToA1({ row: rec.row as never, col: rec.col as never })}:${coordToA1({ row: (rec.row + rect.rows - 1) as never, col: (rec.col + rect.cols - 1) as never })}`,
+          );
+        }
         for (const rec of records) {
           const isFormula = rec.formula !== undefined;
           const value = this.getCellValue(name, rec.row, rec.col);
@@ -334,10 +360,17 @@ export class Workbook implements WorkbookReader {
             isFormula || rec.literal.kind !== "empty" || rec.spillOwner !== undefined;
           if (!hasContent && rec.numberFormat === undefined) continue;
           seen.add(cellKey(name, rec.row, rec.col));
-          let arrayRef: string | undefined;
-          if (rec.spill && rec.spill.rows * rec.spill.cols > 1) {
-            arrayRef = `${coordToA1({ row: rec.row as never, col: rec.col as never })}:${coordToA1({ row: (rec.row + rec.spill.rows - 1) as never, col: (rec.col + rec.spill.cols - 1) as never })}`;
+          const pureProjection =
+            rec.spillOwner !== undefined && !isFormula && rec.literal.kind === "empty";
+          if (
+            pureProjection &&
+            rec.spillOwner !== undefined &&
+            rec.numberFormat === undefined &&
+            !arrayRefByKey.has(rec.spillOwner)
+          ) {
+            continue;
           }
+          const arrayRef = arrayRefByKey.get(cellKey(name, rec.row, rec.col));
           cells.push({
             row: rec.row,
             col: rec.col,
@@ -404,12 +437,26 @@ export class Workbook implements WorkbookReader {
     return this.store.record(sheet, r, c);
   }
 
+  /**
+   * End spill coverage of a cell being written: the cell now
+   * stands on its own content. The covering anchor is not
+   * dirtied here: the write path's markDependentsDirty
+   * reaches it as a watcher dependent of the written cell
+   * and expands through it to its own dependents, which
+   * pre-dirtying would suppress (dirty propagation stops
+   * at already-dirty records).
+   */
+  private clearSpillCoverage(rec: CellRecord): void {
+    rec.spillOwner = undefined;
+  }
+
   setCell(sheet: string, address: CellAddress | string, value: CellInput): void {
     const coord = coordOf(address);
     this.layout.assertNotMergeCovered(sheet, coord.row, coord.col);
     const rec = this.record(sheet, coord.row, coord.col);
     const oldRect = rec.spill ?? rec.spillAttempt;
     this.spills.teardownSpill(rec);
+    this.clearSpillCoverage(rec);
     rec.spillAttempt = undefined;
     rec.cachedLambda = undefined;
     rec.spillCycle = false;
@@ -441,6 +488,7 @@ export class Workbook implements WorkbookReader {
     const rec = this.record(sheet, coord.row, coord.col);
     const oldRect = rec.spill ?? rec.spillAttempt;
     this.spills.teardownSpill(rec);
+    this.clearSpillCoverage(rec);
     rec.spillAttempt = undefined;
     rec.cachedLambda = undefined;
     rec.spillCycle = false;
@@ -449,7 +497,7 @@ export class Workbook implements WorkbookReader {
     rec.literal = EMPTY;
     try {
       rec.ast = parseFormula(body, { origin: coord });
-      rec.precedents = collectPrecedents(rec.ast, coord);
+      rec.precedents = collectPrecedents(rec.ast, coord, undefined, sheet);
       rec.dynamicPrecedents = undefined;
       rec.parseError = false;
       rec.volatile = this.graph.astIsVolatile(rec.ast);

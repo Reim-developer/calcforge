@@ -589,13 +589,18 @@ export class DependencyGraph {
         if (totals !== undefined) queue.push({ sheet, row: totals, col: c });
       }
     }
-    const seen = new Set<string>([cellKey(sheet, r, c)]);
-    if (excludeKey) seen.add(excludeKey);
+    // Coordinates queued for dependent scans and records already
+    // processed are tracked separately: enqueueing an anchor's
+    // rectangle must not suppress dirtying a record that sits
+    // inside that rectangle (a second anchor, for instance).
+    const queuedCoords = new Set<string>([cellKey(sheet, r, c)]);
+    const processedRecords = new Set<string>();
+    if (excludeKey) processedRecords.add(excludeKey);
     for (const current of queue) {
       for (const dep of this.dependentsOf(current.sheet, current.row, current.col)) {
         const key = cellKey(dep.sheet, dep.row, dep.col);
-        if (seen.has(key)) continue;
-        seen.add(key);
+        if (processedRecords.has(key)) continue;
+        processedRecords.add(key);
         // A record that is already dirty has dirty dependents:
         // every dirtying path propagates transitively, and a
         // dependent can only become clean by evaluating, which
@@ -604,7 +609,10 @@ export class DependencyGraph {
         // re-walking the whole dependent closure per write.
         if (dep.dirty) continue;
         this.markDirty(dep);
-        queue.push({ sheet: dep.sheet, row: dep.row, col: dep.col });
+        if (!queuedCoords.has(key)) {
+          queuedCoords.add(key);
+          queue.push({ sheet: dep.sheet, row: dep.row, col: dep.col });
+        }
         // Dependents of spilled cells depend on the anchor
         // transitively: enqueue the anchor's rectangle so they are
         // dirtied too.
@@ -612,8 +620,8 @@ export class DependencyGraph {
         if (rect) {
           this.spills.forEachRectCell(dep, rect, (rr, cc) => {
             const cellK = cellKey(dep.sheet, rr, cc);
-            if (seen.has(cellK)) return;
-            seen.add(cellK);
+            if (queuedCoords.has(cellK)) return;
+            queuedCoords.add(cellK);
             queue.push({ sheet: dep.sheet, row: rr, col: cc });
           });
         }

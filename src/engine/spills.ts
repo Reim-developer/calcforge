@@ -62,6 +62,28 @@ export interface TotalsLookup {
   totalsValueAt(sheet: string, r: number, c: number): CellValue | undefined;
 }
 
+/** Row-major anchor order: the deterministic winner of overlapping spills. */
+function anchorPrecedes(a: CellRecord, b: CellRecord): boolean {
+  return a.row < b.row || (a.row === b.row && a.col < b.col);
+}
+
+/** Structural equality of spill cell values. */
+function spillValuesEqual(a: CellValue, b: CellValue): boolean {
+  if (a.kind !== b.kind) return false;
+  switch (a.kind) {
+    case "empty":
+      return true;
+    case "number":
+      return b.kind === "number" && Object.is(a.value, b.value);
+    case "string":
+      return b.kind === "string" && a.value === b.value;
+    case "boolean":
+      return b.kind === "boolean" && a.value === b.value;
+    case "error":
+      return b.kind === "error" && a.code === b.code;
+  }
+}
+
 export class SpillManager implements SpillWatchProvider {
   /** Anchors with a spill attempt; their rectangles watch for changes. */
   private watch: CellRecord[] = [];
@@ -128,6 +150,13 @@ export class SpillManager implements SpillWatchProvider {
     c: number,
     rec: CellRecord | undefined,
   ): CellRecord | undefined {
+    // A cell holding its own content is never spill-covered:
+    // writing into a covered cell ends the coverage (the
+    // anchor obstructs on re-evaluation), so a spillOwner
+    // left on a content-bearing record is stale.
+    if (rec && (rec.formula !== undefined || rec.parseError || rec.literal.kind !== "empty")) {
+      return undefined;
+    }
     if (rec?.spillOwner) {
       const owner = this.store.sheetMap(sheet)?.get(rec.spillOwner);
       if (owner) return owner;
@@ -195,6 +224,11 @@ export class SpillManager implements SpillWatchProvider {
 
   /** Clear an anchor's spill, returning covered cells to their own state. */
   teardownSpill(rec: CellRecord): void {
+    // Only an actual claim changes precedent edges; tearing
+    // down a record that never claimed cells (the scalar
+    // evaluation path calls this unconditionally) must not
+    // invalidate cycle-membership caching.
+    if (rec.spill !== undefined || rec.spillCycle) this.graph.bumpVersion();
     const key = cellKey(rec.sheet, rec.row, rec.col);
     const rect = rec.spill ?? rec.spillAttempt;
     if (rect) {
@@ -229,10 +263,14 @@ export class SpillManager implements SpillWatchProvider {
   finishSpill(
     rec: CellRecord,
     result: { rows: number; cols: number; values: readonly CellValue[] },
-    frame: ReadonlySet<string>,
+    readOwnCell: (r: number, c: number) => boolean,
     inCycle: boolean,
+    oldSpill: CellRecord["spill"],
+    hadClaim: boolean,
+    wasSpillCycle: boolean,
+    previousOwned: ReadonlySet<string>,
   ): CellValue {
-    const oldRect = rec.spill ?? rec.spillAttempt;
+    const oldRect = oldSpill ?? rec.spillAttempt;
     const rows = Math.min(result.rows, MAX_ROW - rec.row + 1);
     const cols = Math.min(result.cols, MAX_COL - rec.col + 1);
     const attempt = { rows, cols };
@@ -240,7 +278,7 @@ export class SpillManager implements SpillWatchProvider {
     let spillCycle = inCycle;
     if (!spillCycle) {
       this.forEachRectCell(rec, attempt, (r, c) => {
-        if (frame.has(cellKey(rec.sheet, r, c))) spillCycle = true;
+        if (readOwnCell(r, c)) spillCycle = true;
       });
     }
     this.teardownSpill(rec);
@@ -248,17 +286,28 @@ export class SpillManager implements SpillWatchProvider {
     if (!this.watch.includes(rec)) this.watch.push(rec);
     if (spillCycle) {
       rec.spillCycle = true;
-      this.claimSpillCells(rec, attempt);
+      const owned = this.claimCycleCells(rec, attempt);
       rec.cached = CYCLE_ERR;
       rec.dirty = false;
-      this.dirtyRectDependents(rec, [oldRect, attempt]);
+      // Re-claiming the same cells changes no projection: skip
+      // dirtying so overlapping cycle anchors converge instead
+      // of stealing claims and re-dirtying each other forever.
+      const unchanged =
+        wasSpillCycle &&
+        owned.size === previousOwned.size &&
+        [...owned].every((k) => previousOwned.has(k));
+      if (!unchanged) this.dirtyRectDependents(rec, [oldRect, attempt]);
       return CYCLE_ERR;
     }
     const outOfBounds = result.rows > rows || result.cols > cols;
     if (outOfBounds || this.spillObstructed(rec, attempt)) {
       rec.cached = SPILL_ERR;
       rec.dirty = false;
-      this.dirtyRectDependents(rec, [oldRect]);
+      // Only a torn-down claim changes projections readers saw.
+      // An anchor that never claimed cells dirties nobody here:
+      // dirtying the obstructing anchor's dependents would make
+      // overlapping attempts re-dirty each other forever.
+      if (hadClaim) this.dirtyRectDependents(rec, [oldRect]);
       return SPILL_ERR;
     }
     const values = result.values.map((v) => {
@@ -271,15 +320,64 @@ export class SpillManager implements SpillWatchProvider {
     const value = values[0] ?? EMPTY;
     rec.cached = value;
     rec.dirty = false;
-    this.dirtyRectDependents(rec, [oldRect, attempt]);
+    // An identical re-spill changes no projection; skip dirtying
+    // so overlapping anchors converge instead of ping-ponging.
+    const unchanged =
+      oldSpill?.rows === result.rows &&
+      oldSpill.cols === result.cols &&
+      oldSpill.values.every((v, i) => {
+        const w = values[i];
+        return w !== undefined && spillValuesEqual(v, w);
+      });
+    if (!unchanged) this.dirtyRectDependents(rec, [oldRect, attempt]);
     return value;
   }
 
   claimSpillCells(rec: CellRecord, rect: { rows: number; cols: number }): void {
+    this.graph.bumpVersion();
     const key = cellKey(rec.sheet, rec.row, rec.col);
     this.forEachRectCell(rec, rect, (r, c) => {
       this.store.record(rec.sheet, r, c).spillOwner = key;
     });
+  }
+
+  /**
+   * Claim spill cells for a cycle anchor, returning the owned
+   * cell keys. Cells holding their own content (formulas or
+   * literals) keep it: coverage never overrides content, and
+   * cells claimed by an anchor earlier in row-major order
+   * stay with it (the deterministic spill winner); claims
+   * of later anchors are taken over.
+   */
+  claimCycleCells(rec: CellRecord, rect: { rows: number; cols: number }): Set<string> {
+    this.graph.bumpVersion();
+    const key = cellKey(rec.sheet, rec.row, rec.col);
+    const owned = new Set<string>();
+    this.forEachRectCell(rec, rect, (r, c) => {
+      const cellKeyRC = cellKey(rec.sheet, r, c);
+      const covered = this.store.record(rec.sheet, r, c);
+      if (covered.formula !== undefined || covered.parseError) return;
+      if (covered.literal.kind !== "empty") return;
+      if (covered.spillOwner !== undefined && covered.spillOwner !== key) {
+        const owner = this.store.sheetMap(rec.sheet)?.get(covered.spillOwner);
+        if (owner && anchorPrecedes(owner, rec)) return;
+      }
+      covered.spillOwner = key;
+      owned.add(cellKeyRC);
+    });
+    return owned;
+  }
+
+  /** Cell keys in a rectangle currently claimed by an anchor. */
+  ownedCells(rec: CellRecord, rect: { rows: number; cols: number }): Set<string> {
+    const key = cellKey(rec.sheet, rec.row, rec.col);
+    const owned = new Set<string>();
+    const sheetMap = this.store.sheetMap(rec.sheet);
+    this.forEachRectCell(rec, rect, (r, c) => {
+      const cellKeyRC = cellKey(rec.sheet, r, c);
+      if (sheetMap?.get(cellKeyRC)?.spillOwner === key) owned.add(cellKeyRC);
+    });
+    return owned;
   }
 
   spillObstructed(rec: CellRecord, rect: { rows: number; cols: number }): boolean {
@@ -300,9 +398,20 @@ export class SpillManager implements SpillWatchProvider {
         if (this.totals.totalsValueAt(rec.sheet, r, c) !== undefined) obstructed = true;
         return;
       }
-      if (other.spillOwner !== undefined && other.spillOwner !== key) obstructed = true;
-      else if (other.formula !== undefined || other.parseError) obstructed = true;
+      // Own content obstructs regardless of any stale
+      // coverage marker (see spillOwnerOf).
+      if (other.formula !== undefined || other.parseError) obstructed = true;
       else if (other.literal.kind !== "empty") obstructed = true;
+      else if (other.spillOwner !== undefined && other.spillOwner !== key) {
+        // Overlapping spills resolve deterministically: the
+        // anchor earlier in row-major order wins the cell,
+        // regardless of evaluation order. A later anchor's
+        // claim is stolen (its re-evaluation then obstructs);
+        // an earlier anchor's claim obstructs.
+        const owner = sheetMap?.get(other.spillOwner);
+        if (owner && anchorPrecedes(owner, rec)) obstructed = true;
+        else if (!owner) obstructed = true;
+      }
     });
     return obstructed;
   }

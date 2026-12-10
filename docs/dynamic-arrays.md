@@ -32,6 +32,11 @@ Clearing the obstruction recovers the spill on the next
 recalculation. A spill whose rectangle reaches outside the sheet
 bounds is obstructed.
 
+When two spill rectangles overlap, the anchor earlier in
+row-major order (topmost, then leftmost) owns the shared cells
+and the later anchor is obstructed, independent of evaluation
+order.
+
 When a spill shrinks, the vacated cells become empty. When it
 grows into newly freed cells, they join the spill.
 

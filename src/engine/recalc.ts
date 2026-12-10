@@ -20,7 +20,7 @@
  * project spilled values through the spill manager and
  * materialize table totals cells through the table engine.
  */
-import { cellKey, type CellCoord } from "@/parser/address";
+import { cellKey, MAX_COL, MAX_ROW, type CellCoord } from "@/parser/address";
 import type { Node } from "@/parser/ast";
 import { parseFormula } from "@/parser/parser";
 import { mergePrecedents, type CellRecord, type CellStore } from "@/engine/cell-store";
@@ -74,8 +74,12 @@ function cellValuesEqual(a: CellValue, b: CellValue): boolean {
 export class Recalculator {
   /** Evaluation stack for cycle detection: keys currently evaluating. */
   private readonly evaluating = new Set<string>();
+  private readonly evaluatingStack: string[] = [];
   /** Per-evaluation read sets, for spill-cycle detection. */
-  private readonly readFrames: Set<string>[] = [];
+  private readonly readFrames: {
+    cells: Set<string>;
+    rects: { sheet: string; startRow: number; startCol: number; endRow: number; endCol: number }[];
+  }[] = [];
   private readonly cycleMembers = new Set<string>();
   /**
    * Cycle membership by cell key, keyed to the precedent
@@ -139,7 +143,12 @@ export class Recalculator {
 
   getCellValue(sheet: string, r: number, c: number): CellValue {
     const key = cellKey(sheet, r, c);
-    for (const frame of this.readFrames) frame.add(key);
+    // Record the read in the innermost evaluating record's
+    // frame only: reads performed by a nested evaluation are
+    // that record's reads, not the outer record's. Transitive
+    // dependence still reaches the outer record through the
+    // precedent graph (cycle membership is precedent-based).
+    this.readFrames[this.readFrames.length - 1]?.cells.add(key);
     let rec = this.store.get(sheet, r, c);
     let owner = this.spills.spillOwnerOf(sheet, r, c, rec);
     if (
@@ -154,17 +163,27 @@ export class Recalculator {
       owner = this.spills.spillOwnerOf(sheet, r, c, rec);
     }
     if (owner && owner !== rec) {
-      // Ensure the anchor's spill state is current, then project.
-      this.getCellValue(owner.sheet, owner.row, owner.col);
-      rec = this.store.get(sheet, r, c);
-      if (rec?.spillOwner === cellKey(owner.sheet, owner.row, owner.col)) {
-        if (owner.spillCycle) return CYCLE_ERR;
-        if (owner.spill) {
-          const idx = (r - owner.row) * owner.spill.cols + (c - owner.col);
-          return owner.spill.values[idx] ?? EMPTY;
+      // An anchor reading its own spill cells sees the cells'
+      // underlying values, not its previous projections: the
+      // projections are being recomputed, and feeding them back
+      // would make the result shape depend on evaluation
+      // history. Nested readers still see the previous
+      // projections; a changed claim re-dirties them.
+      const ownerKey = cellKey(owner.sheet, owner.row, owner.col);
+      const ownRead = this.evaluatingStack[this.evaluatingStack.length - 1] === ownerKey;
+      if (!ownRead) {
+        // Ensure the anchor's spill state is current, then project.
+        this.getCellValue(owner.sheet, owner.row, owner.col);
+        rec = this.store.get(sheet, r, c);
+        if (rec?.spillOwner === ownerKey) {
+          if (owner.spillCycle) return CYCLE_ERR;
+          if (owner.spill) {
+            const idx = (r - owner.row) * owner.spill.cols + (c - owner.col);
+            return owner.spill.values[idx] ?? EMPTY;
+          }
         }
+        // The spill was torn down; the cell now stands on its own.
       }
-      // The spill was torn down; the cell now stands on its own.
     }
     if (!rec) return this.tables.totalsValueAt(sheet, r, c) ?? EMPTY;
     if (rec.ast === undefined) {
@@ -199,6 +218,17 @@ export class Recalculator {
     const rows = endRow - startRow + 1;
     const cols = endCol - startCol + 1;
     if (rows * cols > MAX_MATERIALIZED_CELLS) return VALUE_ERR;
+    // Record the whole rectangle for spill-cycle detection:
+    // cells without records are reads too (an anchor reading its
+    // own future spill cells through a range is a cycle). Only
+    // the innermost frame records it, as in getCellValue.
+    this.readFrames[this.readFrames.length - 1]?.rects.push({
+      sheet,
+      startRow,
+      startCol,
+      endRow,
+      endCol,
+    });
     const sheetMap = this.store.sheetMap(sheet);
     if (!sheetMap) {
       return makeRange(
@@ -309,10 +339,13 @@ export class Recalculator {
           (seen.has(cellKey(r.sheet, r.row, r.col)) || this.evaluator.couldReturnArray(r.ast)),
       );
       if (dirty.length === 0) break;
-      if (round === 999) {
+      if (round === 63) {
         for (const r of dirty) {
           const attempt = r.spillAttempt;
           const oldRect = r.spill ?? r.spillAttempt;
+          const wasCycle = r.spillCycle;
+          const previousOwned =
+            wasCycle && attempt ? this.spills.ownedCells(r, attempt) : new Set<string>();
           this.spills.teardownSpill(r);
           r.cached = CYCLE_ERR;
           r.cachedLambda = undefined;
@@ -322,14 +355,17 @@ export class Recalculator {
             // read #CYCLE!, as in finishSpill's cycle path.
             r.spillAttempt = attempt;
             r.spillCycle = true;
-            this.spills.claimSpillCells(r, attempt);
-            this.spills.dirtyRectDependents(r, [oldRect, attempt]);
+            const owned = this.spills.claimCycleCells(r, attempt);
+            const unchanged =
+              wasCycle &&
+              owned.size === previousOwned.size &&
+              [...owned].every((k) => previousOwned.has(k));
+            if (!unchanged) this.spills.dirtyRectDependents(r, [oldRect, attempt]);
           } else {
             r.spillAttempt = undefined;
             this.spills.dirtyRectDependents(r, [oldRect]);
           }
         }
-        value = rec.cached;
         break;
       }
       for (const r of dirty) {
@@ -654,8 +690,29 @@ export class Recalculator {
     }
     if (!rec.ast) return rec.literal;
     const before = rec.cached;
+    // Snapshot the previous spill state for finishSpill's
+    // change detection. The spill itself stays claimed during
+    // evaluation (nested readers see the previous projections;
+    // the anchor's own reads bypass them in getCellValue), so
+    // no reader observes a torn-down intermediate state.
+    const oldSpill = rec.spill;
+    const oldRect = rec.spill ?? rec.spillAttempt;
+    const hadClaim = oldSpill !== undefined || rec.spillCycle;
+    const wasSpillCycle = rec.spillCycle;
+    const previousOwned =
+      hadClaim && oldRect ? this.spills.ownedCells(rec, oldRect) : new Set<string>();
     this.evaluating.add(key);
-    const frame = new Set<string>();
+    this.evaluatingStack.push(key);
+    const frame = {
+      cells: new Set<string>(),
+      rects: [] as {
+        sheet: string;
+        startRow: number;
+        startCol: number;
+        endRow: number;
+        endCol: number;
+      }[],
+    };
     this.readFrames.push(frame);
     const dynamicFrame = this.evaluator.beginDynamicCollection();
     try {
@@ -702,13 +759,71 @@ export class Recalculator {
         if (this.cycleMembers.has(key) !== wasMember) this.graph.markDirty(rec);
       };
       let inCycle = this.cycleMembers.has(key);
+      // Membership resting only on this anchor's own spill
+      // coverage is phantom when the current evaluation tears
+      // that coverage down: a scalar or lambda result claims
+      // nothing, and an obstructed spill claims nothing. In
+      // the settled state the coverage edges vanish, so
+      // recompute membership without them; a genuine cycle
+      // (through formula precedents) survives the exclusion.
+      const membershipWithoutOwnCoverage = (): boolean => {
+        this.markStaticCycles([rec], key);
+        return this.cycleMembers.has(key);
+      };
       if (result.kind === "range" && result.rows * result.cols > 1) {
         rec.cachedLambda = undefined;
-        const spilled = this.spills.finishSpill(rec, result, frame, inCycle);
+        const readOwnCell = (r: number, c: number): boolean =>
+          frame.cells.has(cellKey(rec.sheet, r, c)) ||
+          frame.rects.some(
+            (rect) =>
+              rect.sheet === rec.sheet &&
+              r >= rect.startRow &&
+              r <= rect.endRow &&
+              c >= rect.startCol &&
+              c <= rect.endCol,
+          );
+        let effectiveReadOwnCell = readOwnCell;
+        const attempt = {
+          rows: Math.min(result.rows, MAX_ROW - rec.row + 1),
+          cols: Math.min(result.cols, MAX_COL - rec.col + 1),
+        };
+        let readsOwnCell = false;
+        for (let r = rec.row; r < rec.row + attempt.rows && !readsOwnCell; r += 1) {
+          for (let c = rec.col; c < rec.col + attempt.cols; c += 1) {
+            if (r === rec.row && c === rec.col) continue;
+            if (readOwnCell(r, c)) {
+              readsOwnCell = true;
+              break;
+            }
+          }
+        }
+        if (
+          (inCycle || readsOwnCell) &&
+          this.spills.spillObstructed(rec, attempt) &&
+          !membershipWithoutOwnCoverage()
+        ) {
+          inCycle = false;
+          effectiveReadOwnCell = () => false;
+        }
+        const spilled = this.spills.finishSpill(
+          rec,
+          result,
+          effectiveReadOwnCell,
+          inCycle,
+          oldSpill,
+          hadClaim,
+          wasSpillCycle,
+          previousOwned,
+        );
         this.noteValueChange(rec, before, spilled);
+        redirtyForDynamic();
         return spilled;
       }
-      const oldRect = rec.spill ?? rec.spillAttempt;
+      // A scalar or lambda result tears the previous claim
+      // down: membership resting only on that claim's
+      // coverage edges does not survive into the settled
+      // state.
+      if (inCycle && hadClaim && !membershipWithoutOwnCoverage()) inCycle = false;
       this.spills.teardownSpill(rec);
       rec.spillAttempt = undefined;
       if (result.kind === "lambda") {
@@ -717,7 +832,7 @@ export class Recalculator {
         rec.cachedLambda = inCycle ? undefined : result;
         rec.cached = inCycle ? CYCLE_ERR : CALC_ERR;
         rec.dirty = false;
-        this.spills.dirtyRectDependents(rec, [oldRect]);
+        if (hadClaim) this.spills.dirtyRectDependents(rec, [oldRect]);
         this.noteValueChange(rec, before, rec.cached);
         redirtyForDynamic();
         return rec.cached;
@@ -737,7 +852,7 @@ export class Recalculator {
       }
       rec.cached = value;
       rec.dirty = false;
-      this.spills.dirtyRectDependents(rec, [oldRect]);
+      if (hadClaim) this.spills.dirtyRectDependents(rec, [oldRect]);
       this.noteValueChange(rec, before, value);
       redirtyForDynamic();
       return value;
@@ -745,6 +860,8 @@ export class Recalculator {
       this.evaluator.endDynamicCollection(dynamicFrame);
       this.readFrames.pop();
       this.evaluating.delete(key);
+      const at = this.evaluatingStack.lastIndexOf(key);
+      if (at >= 0) this.evaluatingStack.splice(at, 1);
     }
   }
 
