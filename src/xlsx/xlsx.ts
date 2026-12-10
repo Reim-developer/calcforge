@@ -14,7 +14,7 @@
 import { unzip } from "@/xlsx/zip";
 import { builtinFormatCode } from "@/xlsx/formats";
 import { stripFuturePrefixes } from "@/xlsx/futurefn";
-import { MAX_COL, MAX_ROW } from "@/parser/address";
+import { MAX_COL, MAX_ROW, parseA1 } from "@/parser/address";
 import {
   bool,
   EMPTY,
@@ -267,7 +267,9 @@ export function readXlsx(data: Uint8Array): XlsxWorkbookData {
       const tag = cellEl.attrs;
       const inner = cellEl.inner;
       const address = attr(tag, "r");
-      if (!address) continue;
+      // A malformed address cannot load; skip the cell rather
+      // than failing the workbook with an untyped error.
+      if (!address || !parseA1(address)) continue;
       const type = attr(tag, "t");
       const fEl = firstElement(inner, "f");
       const formula =

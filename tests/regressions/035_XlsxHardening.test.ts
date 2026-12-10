@@ -108,6 +108,14 @@ describe("regression 035: XLSX reader hardening", () => {
     expect(wb.getValue("Sheet1", "A1")).toEqual({ kind: "number", value: 1 });
   });
 
+  it("cells with malformed addresses are skipped, not fatal", () => {
+    const bytes = minimalXlsx({
+      sheetXml: `${SHEET_OPEN}<row r="1"><c r="!!"><v>1</v></c><c r="A99999999"><v>2</v></c><c r="B2"><v>3</v></c></row>${SHEET_CLOSE}`,
+    });
+    const wb = workbookFromXlsx(bytes);
+    expect(wb.getValue("Sheet1", "B2")).toEqual({ kind: "number", value: 3 });
+  });
+
   it("deeply nested defined-name array constants do not overflow", () => {
     const nested = `${"{".repeat(5_000)}1${"}".repeat(5_000)}`;
     const bytes = minimalXlsx({
