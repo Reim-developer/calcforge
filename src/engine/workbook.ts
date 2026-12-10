@@ -29,21 +29,16 @@ import {
   colToLetters,
   coordOf,
   coordToA1,
-  MAX_COL,
-  MAX_ROW,
   type CellAddress,
   type CellCoord,
   type RangeCoord,
 } from "@/parser/address";
-import { collectPrecedents, type Node, type StructuredSpecifier } from "@/parser/ast";
-import {
-  CellStore,
-  effectivePrecedents,
-  mergePrecedents,
-  type CellRecord,
-} from "@/engine/cell-store";
-import { collectNumbers, scalarize } from "@/engine/coercion";
+import { collectPrecedents, type StructuredSpecifier } from "@/parser/ast";
+import { CellStore, effectivePrecedents, type CellRecord } from "@/engine/cell-store";
 import { DependencyGraph } from "@/engine/dependency-graph";
+import { Recalculator } from "@/engine/recalc";
+import { SpillManager } from "@/engine/spills";
+import { escapeColumnName, SUBTOTAL_CODES, TableEngine } from "@/engine/table-engine";
 import {
   LayoutStore,
   mergeRefOf,
@@ -63,29 +58,14 @@ import { statisticalFunctions } from "@/functions/statistical";
 import { textFunctions } from "@/functions/text";
 import { parseFormula } from "@/parser/parser";
 import {
-  dataEndRow,
-  dataStartRow,
-  isValidTableName,
-  tableColumnIndex,
-  tableContains,
   totalsRowOf,
-  uniqueColumnName,
   type AddTableOptions,
-  type TableColumn,
   type TableInfo,
   type TableModel,
 } from "@/engine/tables";
 import {
-  CYCLE_ERR,
   EMPTY,
-  err,
-  makeRange,
-  NAME_ERR,
-  num,
-  REF_ERR,
-  SPILL_ERR,
   toCellValue,
-  VALUE_ERR,
   type CellInput,
   type CellValue,
   type EvalValue,
@@ -274,25 +254,17 @@ export interface WorkbookSnapshot {
 export class Workbook implements WorkbookReader {
   private readonly store = new CellStore();
   private readonly graph: DependencyGraph;
+  private readonly spills: SpillManager;
+  private readonly recalc: Recalculator;
+  private readonly tablesEngine: TableEngine;
   /** Per-sheet layout: merges, frozen panes, column widths, row heights. */
   private readonly layout = new LayoutStore();
-  /** Tables by lower-cased name. */
-  private readonly tableMap = new Map<string, TableModel>();
-  /** Totals cells currently being computed (cycle guard). */
-  private readonly computingTotals = new Set<string>();
   private readonly definedNames = new Map<string, EvalValue>();
   private readonly registry: FunctionRegistry;
   private readonly evaluator: Evaluator;
   private readonly volatileRecalc: boolean;
   private readonly nowFn: () => Date;
   private readonly randomFn: () => number;
-  /** Evaluation stack for cycle detection: keys currently evaluating. */
-  private readonly evaluating = new Set<string>();
-  /** Per-evaluation read sets, for spill-cycle detection. */
-  private readonly readFrames: Set<string>[] = [];
-  /** Anchors with a spill attempt; their rectangles watch for changes. */
-  private spillWatch: CellRecord[] = [];
-  private readonly cycleMembers = new Set<string>();
 
   constructor(options: WorkbookOptions = {}) {
     this.registry = options.functions ?? defaultRegistry();
@@ -302,25 +274,53 @@ export class Workbook implements WorkbookReader {
       this.store,
       this.registry,
       {
-        resolve: (name, sheet, r, c) =>
-          name !== undefined
-            ? this.tableMap.get(name.toLowerCase())
-            : this.tableContaining(sheet, r, c),
-        all: () => this.tableMap.values(),
+        resolve: (name, sheet, r, c) => this.tablesEngine.resolve(name, sheet, r, c),
+        all: () => this.tablesEngine.all(),
       },
       {
-        watchers: () => this.spillWatch,
+        watchers: () => this.spills.watchers(),
         rebuildWatch: (records) => {
-          this.spillWatch = [...records].filter(
-            (rec) => rec.spillAttempt !== undefined || rec.spill !== undefined,
-          );
+          this.spills.rebuildWatch(records);
         },
-        inAttemptRect: (owner, r, c) => this.inAttemptRect(owner, r, c),
+        inAttemptRect: (owner, r, c) => this.spills.inAttemptRect(owner, r, c),
         forEachRectCell: (rec, rect, fn) => {
-          this.forEachRectCell(rec, rect, fn);
+          this.spills.forEachRectCell(rec, rect, fn);
         },
       },
       this.volatileRecalc,
+    );
+    this.tablesEngine = new TableEngine(this.store, this.layout, this.graph, {
+      addSheet: (name) => {
+        this.addSheet(name);
+      },
+      getCellValue: (sheet, r, c) => this.recalc.getCellValue(sheet, r, c),
+      readRangeValues: (sheet, sr, sc, er, ec) =>
+        this.recalc.readRangeValues(sheet, sr, sc, er, ec),
+      setCell: (sheet, address, value) => {
+        this.setCell(sheet, address, value);
+      },
+      setFormula: (sheet, address, formula) => {
+        this.setFormula(sheet, address, formula);
+      },
+    });
+    this.spills = new SpillManager(
+      this.store,
+      this.layout,
+      this.graph,
+      { totalsValueAt: (sheet, r, c) => this.tablesEngine.totalsValueAt(sheet, r, c) },
+      {
+        evaluateCell: (sheet, r, c) => this.recalc.getCellValue(sheet, r, c),
+        isEvaluating: (sheet, r, c) => this.recalc.isEvaluating(sheet, r, c),
+      },
+    );
+    this.recalc = new Recalculator(
+      this.store,
+      this.graph,
+      this.spills,
+      this.tablesEngine,
+      this.evaluator,
+      () => this.nowFn(),
+      () => this.randomFn(),
     );
     this.nowFn = options.now ?? (() => new Date());
     this.randomFn = options.random ?? Math.random;
@@ -407,69 +407,15 @@ export class Workbook implements WorkbookReader {
    * reference, or overlap with an existing table.
    */
   addTable(sheet: string, name: string, ref: string, options: AddTableOptions = {}): TableInfo {
-    const canonicalSheet = this.resolveSheetName(sheet) ?? sheet;
-    if (!this.store.hasSheet(canonicalSheet)) this.addSheet(canonicalSheet);
-    if (!isValidTableName(name)) throw new Error(`invalid table name: ${name}`);
-    if (this.tableMap.has(name.toLowerCase())) throw new Error(`duplicate table name: ${name}`);
-    const rect = parseRectRef(ref);
-    if (!rect) throw new Error(`invalid table reference: ${ref}`);
-    for (const merge of this.layout.mergesOf(canonicalSheet)) {
-      if (rectsOverlap(rect, merge)) {
-        throw new Error(`table ${name} overlaps merged range ${mergeRefOf(merge)}`);
-      }
-    }
-    for (const existing of this.tableMap.values()) {
-      if (existing.sheet !== canonicalSheet) continue;
-      const overlaps =
-        rect.startRow <= existing.endRow &&
-        rect.endRow >= existing.startRow &&
-        rect.startCol <= existing.endCol &&
-        rect.endCol >= existing.startCol;
-      if (overlaps) throw new Error(`table ${name} overlaps table ${existing.name}`);
-    }
-    const headerRow = options.headerRow ?? true;
-    const width = rect.endCol - rect.startCol + 1;
-    let columns: TableColumn[];
-    if (options.columns) {
-      if (options.columns.length !== width) {
-        throw new Error(`table ${name}: expected ${width} columns, got ${options.columns.length}`);
-      }
-      columns = options.columns.map((c) => (typeof c === "string" ? { name: c } : { ...c }));
-    } else if (headerRow) {
-      columns = [];
-      for (let c = rect.startCol; c <= rect.endCol; c += 1) {
-        const v = this.getCellValue(canonicalSheet, rect.startRow, c);
-        const label =
-          v.kind === "string" && v.value !== "" ? v.value : `Column${c - rect.startCol + 1}`;
-        columns.push({ name: uniqueColumnName(columns, label) });
-      }
-    } else {
-      columns = Array.from({ length: width }, (_v, i) => ({ name: `Column${i + 1}` }));
-    }
-    const model: TableModel = {
-      name,
-      sheet: canonicalSheet,
-      startRow: rect.startRow,
-      startCol: rect.startCol,
-      endRow: rect.endRow,
-      endCol: rect.endCol,
-      headerRow,
-      totalsRow: options.totalsRow ?? false,
-      columns,
-      styleName: options.styleName,
-    };
-    this.tableMap.set(name.toLowerCase(), model);
-    this.dirtyTableDependents(model);
-    return tableInfoOf(model);
+    return this.tablesEngine.addTable(sheet, name, ref, options);
   }
 
   getTable(name: string): TableInfo | undefined {
-    const model = this.tableMap.get(name.toLowerCase());
-    return model ? tableInfoOf(model) : undefined;
+    return this.tablesEngine.getTable(name);
   }
 
   tables(): TableInfo[] {
-    return [...this.tableMap.values()].map(tableInfoOf);
+    return this.tablesEngine.tables();
   }
 
   /**
@@ -481,22 +427,12 @@ export class Workbook implements WorkbookReader {
    * @throws Error when the table does not exist.
    */
   appendTableRow(name: string, values: readonly CellInput[]): number {
-    const t = this.tableMap.get(name.toLowerCase());
-    if (!t) throw new Error(`unknown table: ${name}`);
-    const insertRow = dataEndRow(t) + 1;
-    t.endRow += 1;
-    values.forEach((value, i) => {
-      const c = t.startCol + i;
-      if (c > t.endCol) return;
-      this.setCell(t.sheet, `${colToLetters(c)}${insertRow}`, value);
-    });
-    this.dirtyTableDependents(t);
-    return insertRow;
+    return this.tablesEngine.appendTableRow(name, values);
   }
 
   /** Internal table models (for the XLSX writer). */
   tableModels(): readonly TableModel[] {
-    return [...this.tableMap.values()];
+    return this.tablesEngine.tableModels();
   }
 
   /**
@@ -539,7 +475,7 @@ export class Workbook implements WorkbookReader {
       }
       // Totals cells computed from totalsRowFunction have no record;
       // materialize them as SUBTOTAL formulas.
-      for (const t of this.tableMap.values()) {
+      for (const t of this.tablesEngine.all()) {
         if (t.sheet !== name) continue;
         const totals = totalsRowOf(t);
         if (totals === undefined) continue;
@@ -548,7 +484,7 @@ export class Workbook implements WorkbookReader {
           if (seen.has(cellKey(name, totals, c))) return;
           const fn = column.totalsFunction;
           if (!fn || fn === "none") return;
-          const value = this.totalsValueAt(name, totals, c);
+          const value = this.tablesEngine.totalsValueAt(name, totals, c);
           if (value === undefined) return;
           cells.push({
             row: totals,
@@ -585,201 +521,6 @@ export class Workbook implements WorkbookReader {
     };
   }
 
-  private tableContaining(sheet: string, r: number, c: number): TableModel | undefined {
-    for (const t of this.tableMap.values()) {
-      if (t.sheet === sheet && tableContains(t, r, c)) return t;
-    }
-    return undefined;
-  }
-
-  resolveStructuredRef(
-    table: string | undefined,
-    specifiers: readonly StructuredSpecifier[],
-    columnFrom: string | undefined,
-    columnTo: string | undefined,
-    ctxSheet: string,
-    ctxRow: number,
-    ctxCol: number,
-  ):
-    | { sheet: string; startRow: number; startCol: number; endRow: number; endCol: number }
-    | CellValue {
-    const model =
-      table !== undefined
-        ? this.tableMap.get(table.toLowerCase())
-        : this.tableContaining(ctxSheet, ctxRow, ctxCol);
-    if (!model) return table !== undefined ? REF_ERR : VALUE_ERR;
-    // Columns.
-    let startCol = model.startCol;
-    let endCol = model.endCol;
-    if (columnFrom !== undefined) {
-      const fromIdx = tableColumnIndex(model, columnFrom);
-      if (fromIdx === undefined) return REF_ERR;
-      const toIdx = columnTo !== undefined ? tableColumnIndex(model, columnTo) : fromIdx;
-      if (toIdx === undefined) return REF_ERR;
-      startCol = model.startCol + Math.min(fromIdx, toIdx);
-      endCol = model.startCol + Math.max(fromIdx, toIdx);
-    }
-    // Rows: the last band specifier wins; thisrow overrides the band.
-    const bodyStart = dataStartRow(model);
-    const bodyEnd = dataEndRow(model);
-    let startRow = bodyStart;
-    let endRow = bodyEnd;
-    for (const spec of specifiers) {
-      switch (spec) {
-        case "all":
-          startRow = model.startRow;
-          endRow = model.endRow;
-          break;
-        case "data":
-          startRow = bodyStart;
-          endRow = bodyEnd;
-          break;
-        case "headers":
-          if (!model.headerRow) return REF_ERR;
-          startRow = model.startRow;
-          endRow = model.startRow;
-          break;
-        case "totals": {
-          const totals = totalsRowOf(model);
-          if (totals === undefined) return REF_ERR;
-          startRow = totals;
-          endRow = totals;
-          break;
-        }
-        case "thisrow":
-          break;
-      }
-    }
-    if (specifiers.includes("thisrow")) {
-      const totals = totalsRowOf(model);
-      if (ctxRow >= bodyStart && ctxRow <= bodyEnd) {
-        startRow = ctxRow;
-        endRow = ctxRow;
-      } else if (totals !== undefined && ctxRow === totals) {
-        startRow = totals;
-        endRow = totals;
-      } else {
-        return VALUE_ERR;
-      }
-    }
-    if (endRow < startRow) return REF_ERR;
-    return { sheet: model.sheet, startRow, startCol, endRow, endCol };
-  }
-
-  /** Computed totals-row value at (r, c), when the cell is a totals cell. */
-  private totalsValueAt(sheet: string, r: number, c: number): CellValue | undefined {
-    for (const t of this.tableMap.values()) {
-      if (t.sheet !== sheet || totalsRowOf(t) !== r) continue;
-      if (c < t.startCol || c > t.endCol) continue;
-      const column = t.columns[c - t.startCol];
-      const fn = column?.totalsFunction;
-      if (!fn || fn === "none") return undefined;
-      const key = `${t.name.toLowerCase()}\u0000${c}`;
-      if (this.computingTotals.has(key)) return CYCLE_ERR;
-      this.computingTotals.add(key);
-      try {
-        return this.computeTotals(t, c, fn);
-      } finally {
-        this.computingTotals.delete(key);
-      }
-    }
-    return undefined;
-  }
-
-  private computeTotals(t: TableModel, col: number, fn: string): CellValue {
-    const start = dataStartRow(t);
-    const end = dataEndRow(t);
-    if (end < start) {
-      return fn === "sum" || fn === "count" || fn === "countNums" || fn === "max" || fn === "min"
-        ? num(0)
-        : err("#DIV/0!");
-    }
-    const range = this.readRangeValues(t.sheet, start, col, end, col);
-    if (fn === "count") {
-      return num(range.values.filter((v) => v.kind !== "empty").length);
-    }
-    const collected = collectNumbers([range]);
-    if (!Array.isArray(collected)) return collected;
-    const xs = collected;
-    switch (fn) {
-      case "sum":
-        return num(xs.reduce((a, b) => a + b, 0));
-      case "countNums":
-        return num(xs.length);
-      case "max":
-        return num(xs.length ? Math.max(...xs) : 0);
-      case "min":
-        return num(xs.length ? Math.min(...xs) : 0);
-      case "average":
-        return xs.length ? num(xs.reduce((a, b) => a + b, 0) / xs.length) : err("#DIV/0!");
-      case "stdDev":
-      case "var": {
-        if (xs.length < 2) return err("#DIV/0!");
-        const mean = xs.reduce((a, b) => a + b, 0) / xs.length;
-        const variance = xs.reduce((a, b) => a + (b - mean) ** 2, 0) / (xs.length - 1);
-        return num(fn === "var" ? variance : Math.sqrt(variance));
-      }
-      default:
-        return VALUE_ERR;
-    }
-  }
-
-  /** Dirty every formula that references the table (or sits inside it). */
-  private dirtyTableDependents(t: TableModel): void {
-    for (const rec of this.store.allRecords()) {
-      if (!rec.precedents || rec.precedents.tables.length === 0) continue;
-      const hit = rec.precedents.tables.some((name) =>
-        name === undefined
-          ? rec.sheet === t.sheet && tableContains(t, rec.row, rec.col)
-          : name.toLowerCase() === t.name.toLowerCase(),
-      );
-      if (hit) {
-        this.graph.markDirty(rec);
-        this.graph.markDependentsDirty(rec.sheet, rec.row, rec.col);
-      }
-    }
-  }
-
-  /**
-   * Table side effects of writing a cell: header renames and expansion
-   * when a non-empty value lands in the row below the table.
-   */
-  private applyTableWriteEffects(sheet: string, r: number, c: number, nonEmpty: boolean): void {
-    for (const t of this.tableMap.values()) {
-      if (t.sheet !== sheet) continue;
-      if (c < t.startCol || c > t.endCol) continue;
-      if (t.headerRow && r === t.startRow) {
-        const idx = c - t.startCol;
-        const v = this.getCellValue(sheet, r, c);
-        const label = v.kind === "string" && v.value !== "" ? v.value : `Column${idx + 1}`;
-        const others = t.columns.filter((_col, i) => i !== idx);
-        const renamed = uniqueColumnName(others, label);
-        const existing = t.columns[idx];
-        if (existing && existing.name !== renamed) {
-          t.columns[idx] = { ...existing, name: renamed };
-          this.dirtyTableDependents(t);
-        }
-      } else if (nonEmpty && r === t.endRow + 1) {
-        // Writing below the table inserts a data row above the totals
-        // row; the written value lands in the inserted row.
-        const insertRow = dataEndRow(t) + 1;
-        t.endRow += 1;
-        if (insertRow !== r) {
-          const source = this.store.get(sheet, r, c);
-          const formula = source?.formula;
-          const literal = source?.literal ?? EMPTY;
-          const target = `${colToLetters(c)}${insertRow}`;
-          if (formula !== undefined) this.setFormula(sheet, target, formula);
-          else this.setCell(sheet, target, literal);
-          this.setCell(sheet, `${colToLetters(c)}${r}`, null);
-        }
-        this.dirtyTableDependents(t);
-        const totals = totalsRowOf(t);
-        if (totals !== undefined) this.graph.markDependentsDirty(sheet, totals, c);
-      }
-    }
-  }
-
   // --- cell access --------------------------------------------------------
 
   private record(sheet: string, r: number, c: number): CellRecord {
@@ -792,7 +533,7 @@ export class Workbook implements WorkbookReader {
     this.layout.assertNotMergeCovered(sheet, coord.row, coord.col);
     const rec = this.record(sheet, coord.row, coord.col);
     const oldRect = rec.spill ?? rec.spillAttempt;
-    this.teardownSpill(rec);
+    this.spills.teardownSpill(rec);
     rec.spillAttempt = undefined;
     rec.spillCycle = false;
     rec.formula = undefined;
@@ -805,9 +546,14 @@ export class Workbook implements WorkbookReader {
     rec.literal = toCellValue(value);
     rec.cached = rec.literal;
     rec.dirty = false;
-    this.dirtyRectDependents(rec, [oldRect]);
+    this.spills.dirtyRectDependents(rec, [oldRect]);
     this.graph.markDependentsDirty(sheet, coord.row, coord.col);
-    this.applyTableWriteEffects(sheet, coord.row, coord.col, rec.literal.kind !== "empty");
+    this.tablesEngine.applyTableWriteEffects(
+      sheet,
+      coord.row,
+      coord.col,
+      rec.literal.kind !== "empty",
+    );
     this.graph.dirtyVolatileAffected();
   }
 
@@ -816,7 +562,7 @@ export class Workbook implements WorkbookReader {
     this.layout.assertNotMergeCovered(sheet, coord.row, coord.col);
     const rec = this.record(sheet, coord.row, coord.col);
     const oldRect = rec.spill ?? rec.spillAttempt;
-    this.teardownSpill(rec);
+    this.spills.teardownSpill(rec);
     rec.spillAttempt = undefined;
     rec.spillCycle = false;
     const body = formula.startsWith("=") ? formula.slice(1) : formula;
@@ -838,9 +584,9 @@ export class Workbook implements WorkbookReader {
     }
     this.graph.markDirty(rec);
     this.graph.invalidateIndex();
-    this.dirtyRectDependents(rec, [oldRect]);
+    this.spills.dirtyRectDependents(rec, [oldRect]);
     this.graph.markDependentsDirty(sheet, coord.row, coord.col);
-    this.applyTableWriteEffects(sheet, coord.row, coord.col, true);
+    this.tablesEngine.applyTableWriteEffects(sheet, coord.row, coord.col, true);
     this.graph.dirtyVolatileAffected();
   }
 
@@ -872,23 +618,6 @@ export class Workbook implements WorkbookReader {
 
   // --- sheet layout ---------------------------------------------------------
 
-  private dirtySpillWatchersIntersecting(sheet: string, rect: MergeRect): void {
-    for (const rec of this.spillWatch) {
-      if (rec.sheet !== sheet) continue;
-      const attempt = rec.spillAttempt ?? rec.spill;
-      if (!attempt) continue;
-      const spillRect: MergeRect = {
-        startRow: rec.row,
-        startCol: rec.col,
-        endRow: rec.row + attempt.rows - 1,
-        endCol: rec.col + attempt.cols - 1,
-      };
-      if (rectsOverlap(spillRect, rect)) {
-        this.graph.markDirty(rec);
-      }
-    }
-  }
-
   /**
    * Merge a rectangle of cells, for example `merge("Sheet1",
    * "A1:C2")`. The top-left cell keeps its content; every other
@@ -911,7 +640,7 @@ export class Workbook implements WorkbookReader {
         throw new Error(`merge ${range} overlaps merged range ${mergeRefOf(existing)}`);
       }
     }
-    for (const t of this.tableMap.values()) {
+    for (const t of this.tablesEngine.all()) {
       if (t.sheet !== canonicalSheet) continue;
       const tableRect: MergeRect = {
         startRow: t.startRow,
@@ -944,7 +673,7 @@ export class Workbook implements WorkbookReader {
       }
     }
     this.layout.addMerge(canonicalSheet, rect);
-    this.dirtySpillWatchersIntersecting(canonicalSheet, rect);
+    this.spills.dirtyWatchersIntersecting(canonicalSheet, rect);
   }
 
   /**
@@ -960,7 +689,7 @@ export class Workbook implements WorkbookReader {
     if (!this.layout.removeMerge(canonicalSheet, rect)) {
       throw new Error(`no merged range matches ${range}`);
     }
-    this.dirtySpillWatchersIntersecting(canonicalSheet, rect);
+    this.spills.dirtyWatchersIntersecting(canonicalSheet, rect);
   }
 
   /** Merged ranges of a sheet in A1 form, sorted by position. */
@@ -1033,56 +762,11 @@ export class Workbook implements WorkbookReader {
   // --- WorkbookReader -----------------------------------------------------
 
   getCellValue(sheet: string, r: number, c: number): CellValue {
-    const key = cellKey(sheet, r, c);
-    for (const frame of this.readFrames) frame.add(key);
-    let rec = this.store.get(sheet, r, c);
-    let owner = this.spillOwnerOf(sheet, r, c, rec);
-    if (
-      !owner &&
-      (!rec || (rec.ast === undefined && !rec.parseError && rec.literal.kind === "empty"))
-    ) {
-      // The cell may be covered by a spill whose anchor has not been
-      // evaluated yet (or whose spill grew past its last attempt):
-      // evaluate dirty anchors above-left, then look again.
-      this.evaluatePotentialAnchors(sheet, r, c);
-      rec = this.store.get(sheet, r, c);
-      owner = this.spillOwnerOf(sheet, r, c, rec);
-    }
-    if (owner && owner !== rec) {
-      // Ensure the anchor's spill state is current, then project.
-      this.getCellValue(owner.sheet, owner.row, owner.col);
-      rec = this.store.get(sheet, r, c);
-      if (rec?.spillOwner === cellKey(owner.sheet, owner.row, owner.col)) {
-        if (owner.spillCycle) return CYCLE_ERR;
-        if (owner.spill) {
-          const idx = (r - owner.row) * owner.spill.cols + (c - owner.col);
-          return owner.spill.values[idx] ?? EMPTY;
-        }
-      }
-      // The spill was torn down; the cell now stands on its own.
-    }
-    if (!rec) return this.totalsValueAt(sheet, r, c) ?? EMPTY;
-    if (rec.ast === undefined) {
-      if (!rec.parseError && rec.literal.kind === "empty") {
-        const totals = this.totalsValueAt(sheet, r, c);
-        if (totals !== undefined) return totals;
-      }
-      return rec.parseError ? err("#NAME?") : rec.literal;
-    }
-    if (!rec.dirty) return rec.cached;
-    return this.evaluateRecord(rec);
+    return this.recalc.getCellValue(sheet, r, c);
   }
 
   getSpillRange(sheet: string, r: number, c: number): EvalValue {
-    const rec = this.store.get(sheet, r, c);
-    if (rec?.ast === undefined) return REF_ERR;
-    this.getCellValue(sheet, r, c);
-    if (rec.spill) {
-      return makeRange(rec.spill.rows, rec.spill.cols, rec.spill.values, r, c, sheet);
-    }
-    if (rec.spillCycle) return CYCLE_ERR;
-    if (rec.spillAttempt) return SPILL_ERR;
-    return REF_ERR;
+    return this.spills.getSpillRange(sheet, r, c);
   }
 
   readRangeValues(
@@ -1092,296 +776,46 @@ export class Workbook implements WorkbookReader {
     endRow: number,
     endCol: number,
   ): RangeValue {
-    const rows = endRow - startRow + 1;
-    const cols = endCol - startCol + 1;
-    const sheetMap = this.store.sheetMap(sheet);
-    if (!sheetMap) {
-      return makeRange(
-        rows,
-        cols,
-        new Array<CellValue>(rows * cols).fill(REF_ERR),
-        startRow,
-        startCol,
-        sheet,
-      );
-    }
-    // Materialize spills that could cover part of the range, then read
-    // only cells that hold records; the rest are empty. This keeps
-    // whole-column reads proportional to stored cells, not sheet size.
-    this.evaluatePotentialAnchors(sheet, endRow, endCol);
-    const values = new Array<CellValue>(rows * cols).fill(EMPTY);
-    for (const rec of sheetMap.values()) {
-      if (rec.row < startRow || rec.row > endRow || rec.col < startCol || rec.col > endCol) {
-        continue;
-      }
-      values[(rec.row - startRow) * cols + (rec.col - startCol)] = this.getCellValue(
-        sheet,
-        rec.row,
-        rec.col,
-      );
-    }
-    // Totals cells without records still hold computed values.
-    for (const t of this.tableMap.values()) {
-      if (t.sheet !== sheet) continue;
-      const totals = totalsRowOf(t);
-      if (totals === undefined || totals < startRow || totals > endRow) continue;
-      for (let c = Math.max(startCol, t.startCol); c <= Math.min(endCol, t.endCol); c += 1) {
-        if (sheetMap.has(cellKey(sheet, totals, c))) continue;
-        const v = this.totalsValueAt(sheet, totals, c);
-        if (v !== undefined) values[(totals - startRow) * cols + (c - startCol)] = v;
-      }
-    }
-    return makeRange(rows, cols, values, startRow, startCol, sheet);
+    return this.recalc.readRangeValues(sheet, startRow, startCol, endRow, endCol);
   }
 
-  /** The anchor whose spill covers (r, c), if any. */
-  private spillOwnerOf(
-    sheet: string,
-    r: number,
-    c: number,
-    rec: CellRecord | undefined,
-  ): CellRecord | undefined {
-    if (rec?.spillOwner) {
-      const owner = this.store.sheetMap(sheet)?.get(rec.spillOwner);
-      if (owner) return owner;
-    }
-    this.graph.ensureIndex();
-    for (const owner of this.spillWatch) {
-      if (owner.sheet !== sheet) continue;
-      if (owner.row === r && owner.col === c) continue;
-      if (!owner.dirty) continue;
-      if (this.inAttemptRect(owner, r, c)) return owner;
-    }
-    return undefined;
-  }
-
-  private inAttemptRect(owner: CellRecord, r: number, c: number): boolean {
-    const attempt = owner.spillAttempt;
-    if (!attempt) return false;
-    return (
-      r >= owner.row &&
-      r < owner.row + attempt.rows &&
-      c >= owner.col &&
-      c < owner.col + attempt.cols
+  resolveStructuredRef(
+    table: string | undefined,
+    specifiers: readonly StructuredSpecifier[],
+    columnFrom: string | undefined,
+    columnTo: string | undefined,
+    ctxSheet: string,
+    ctxRow: number,
+    ctxCol: number,
+  ):
+    | { sheet: string; startRow: number; startCol: number; endRow: number; endCol: number }
+    | CellValue {
+    return this.tablesEngine.resolveStructuredRef(
+      table,
+      specifiers,
+      columnFrom,
+      columnTo,
+      ctxSheet,
+      ctxRow,
+      ctxCol,
     );
-  }
-
-  /** Evaluate dirty formula cells that could spill over (r, c). */
-  private evaluatePotentialAnchors(sheet: string, r: number, c: number): void {
-    if (!this.graph.dirtyAnchorsPending) return;
-    const sheetMap = this.store.sheetMap(sheet);
-    if (!sheetMap) return;
-    const anchors: CellRecord[] = [];
-    for (const rec of sheetMap.values()) {
-      if (rec.ast === undefined || !rec.dirty) continue;
-      if (rec.row > r || rec.col > c) continue;
-      if (rec.row === r && rec.col === c) continue;
-      if (this.evaluating.has(cellKey(rec.sheet, rec.row, rec.col))) continue;
-      anchors.push(rec);
-    }
-    anchors.sort((a, b) => a.row - b.row || a.col - b.col);
-    for (const anchor of anchors) {
-      if (anchor.dirty) {
-        this.getCellValue(anchor.sheet, anchor.row, anchor.col);
-      }
-    }
-    // Anchors evaluated above are clean now; only volatile formulas
-    // can spill differently on the next read. Other sheets may still
-    // hold dirty anchors, so rescan cheaply via the flag recompute.
-    this.graph.dirtyAnchorsPending = this.graph.anyDirtyAnchor();
-  }
-
-  /** Visit every cell of a spill rectangle except the anchor itself. */
-  private forEachRectCell(
-    rec: CellRecord,
-    rect: { rows: number; cols: number },
-    fn: (r: number, c: number) => void,
-  ): void {
-    for (let r = rec.row; r < rec.row + rect.rows; r += 1) {
-      for (let c = rec.col; c < rec.col + rect.cols; c += 1) {
-        if (r === rec.row && c === rec.col) continue;
-        fn(r, c);
-      }
-    }
-  }
-
-  /** Clear an anchor's spill, returning covered cells to their own state. */
-  private teardownSpill(rec: CellRecord): void {
-    const key = cellKey(rec.sheet, rec.row, rec.col);
-    const rect = rec.spill ?? rec.spillAttempt;
-    if (rect) {
-      const sheetMap = this.store.sheetMap(rec.sheet);
-      this.forEachRectCell(rec, rect, (r, c) => {
-        const covered = sheetMap?.get(cellKey(rec.sheet, r, c));
-        if (covered?.spillOwner === key) covered.spillOwner = undefined;
-      });
-    }
-    rec.spill = undefined;
-    rec.spillCycle = false;
-  }
-
-  /** Dirty dependents of every cell in the given rectangles. */
-  private dirtyRectDependents(
-    rec: CellRecord,
-    rects: readonly ({ rows: number; cols: number } | undefined)[],
-  ): void {
-    const seen = new Set<string>();
-    const ownerKey = cellKey(rec.sheet, rec.row, rec.col);
-    for (const rect of rects) {
-      if (!rect) continue;
-      this.forEachRectCell(rec, rect, (r, c) => {
-        const key = cellKey(rec.sheet, r, c);
-        if (seen.has(key)) return;
-        seen.add(key);
-        this.graph.markDependentsDirty(rec.sheet, r, c, ownerKey);
-      });
-    }
-  }
-
-  private evaluateRecord(rec: CellRecord): CellValue {
-    const key = cellKey(rec.sheet, rec.row, rec.col);
-    if (this.evaluating.has(key)) {
-      // Cycle: mark every cell on the stack from this key onward.
-      this.cycleMembers.add(key);
-      return CYCLE_ERR;
-    }
-    if (!rec.ast) return rec.literal;
-    this.evaluating.add(key);
-    const frame = new Set<string>();
-    this.readFrames.push(frame);
-    const collected = this.evaluator.beginDynamicCollection();
-    try {
-      const ctx = this.evaluator.makeContext(
-        rec.sheet,
-        rec.row,
-        rec.col,
-        this.nowFn,
-        this.randomFn,
-      );
-      const result = this.evaluator.evaluate(rec.ast, ctx);
-      // Dynamic precedents (INDIRECT/OFFSET targets) replace the
-      // previous evaluation's set; a changed set re-derives the
-      // dependents index so stale targets stop dirtying this cell.
-      const dynamic = mergePrecedents(collected);
-      const dynamicJson = dynamic ? JSON.stringify(dynamic) : undefined;
-      const previousJson = rec.dynamicPrecedents
-        ? JSON.stringify(rec.dynamicPrecedents)
-        : undefined;
-      if (dynamicJson !== previousJson) {
-        rec.dynamicPrecedents = dynamic;
-        this.graph.invalidateIndex();
-      }
-      const inCycle = this.cycleMembers.has(key);
-      if (inCycle) this.cycleMembers.delete(key);
-      if (result.kind === "range" && result.rows * result.cols > 1) {
-        return this.finishSpill(rec, result, frame, inCycle);
-      }
-      const oldRect = rec.spill ?? rec.spillAttempt;
-      this.teardownSpill(rec);
-      rec.spillAttempt = undefined;
-      let value = scalarize(result, rec.row, rec.col);
-      if (inCycle) value = CYCLE_ERR;
-      // Empty-cell materialization: a formula whose scalar result is
-      // the empty value stores 0, matching Excel (=A1 over a blank
-      // cell displays 0). Range reads keep emptiness; only the
-      // stored formula result materializes.
-      if (value.kind === "empty") value = num(0);
-      rec.cached = value;
-      rec.dirty = false;
-      this.dirtyRectDependents(rec, [oldRect]);
-      return value;
-    } finally {
-      this.evaluator.endDynamicCollection(collected);
-      this.readFrames.pop();
-      this.evaluating.delete(key);
-    }
-  }
-
-  private finishSpill(
-    rec: CellRecord,
-    result: { rows: number; cols: number; values: readonly CellValue[] },
-    frame: ReadonlySet<string>,
-    inCycle: boolean,
-  ): CellValue {
-    const oldRect = rec.spill ?? rec.spillAttempt;
-    const rows = Math.min(result.rows, MAX_ROW - rec.row + 1);
-    const cols = Math.min(result.cols, MAX_COL - rec.col + 1);
-    const attempt = { rows, cols };
-    // Spill cycle: the result depended on a cell inside its own rectangle.
-    let spillCycle = inCycle;
-    if (!spillCycle) {
-      this.forEachRectCell(rec, attempt, (r, c) => {
-        if (frame.has(cellKey(rec.sheet, r, c))) spillCycle = true;
-      });
-    }
-    this.teardownSpill(rec);
-    rec.spillAttempt = attempt;
-    if (!this.spillWatch.includes(rec)) this.spillWatch.push(rec);
-    if (spillCycle) {
-      rec.spillCycle = true;
-      this.claimSpillCells(rec, attempt);
-      rec.cached = CYCLE_ERR;
-      rec.dirty = false;
-      this.dirtyRectDependents(rec, [oldRect, attempt]);
-      return CYCLE_ERR;
-    }
-    const outOfBounds = result.rows > rows || result.cols > cols;
-    if (outOfBounds || this.spillObstructed(rec, attempt)) {
-      rec.cached = SPILL_ERR;
-      rec.dirty = false;
-      this.dirtyRectDependents(rec, [oldRect]);
-      return SPILL_ERR;
-    }
-    const values = result.values.map((v) => (v.kind === "empty" ? num(0) : v));
-    rec.spill = { rows: result.rows, cols: result.cols, values };
-    this.claimSpillCells(rec, attempt);
-    const value = values[0] ?? EMPTY;
-    rec.cached = value;
-    rec.dirty = false;
-    this.dirtyRectDependents(rec, [oldRect, attempt]);
-    return value;
-  }
-
-  private claimSpillCells(rec: CellRecord, rect: { rows: number; cols: number }): void {
-    const key = cellKey(rec.sheet, rec.row, rec.col);
-    this.forEachRectCell(rec, rect, (r, c) => {
-      this.record(rec.sheet, r, c).spillOwner = key;
-    });
-  }
-
-  private spillObstructed(rec: CellRecord, rect: { rows: number; cols: number }): boolean {
-    const key = cellKey(rec.sheet, rec.row, rec.col);
-    const sheetMap = this.store.sheetMap(rec.sheet);
-    let obstructed = false;
-    this.forEachRectCell(rec, rect, (r, c) => {
-      if (obstructed) return;
-      // Merged cells obstruct spills: covered cells are not free,
-      // and a spill may not claim another merge's anchor.
-      const merge = this.layout.mergeAt(rec.sheet, r, c);
-      if (merge && (r !== rec.row || c !== rec.col)) {
-        obstructed = true;
-        return;
-      }
-      const other = sheetMap?.get(cellKey(rec.sheet, r, c));
-      if (!other) {
-        if (this.totalsValueAt(rec.sheet, r, c) !== undefined) obstructed = true;
-        return;
-      }
-      if (other.spillOwner !== undefined && other.spillOwner !== key) obstructed = true;
-      else if (other.formula !== undefined || other.parseError) obstructed = true;
-      else if (other.literal.kind !== "empty") obstructed = true;
-    });
-    return obstructed;
   }
 
   /** Evaluate every dirty formula cell, volatile-affected included. */
   recalculate(): void {
-    this.graph.dirtyAnchorsPending = true;
-    this.graph.dirtyVolatileAffected();
-    for (const rec of this.store.allRecords()) {
-      if (rec.ast !== undefined && rec.dirty) this.evaluateRecord(rec);
-    }
+    this.recalc.recalculate();
   }
+
+  /** Evaluate a standalone formula against this workbook. */
+  evaluateFormula(
+    formula: string,
+    sheet = "Sheet1",
+    origin: CellCoord = { row: 1 as never, col: 1 as never },
+  ): CellValue {
+    return this.recalc.evaluateFormula(formula, sheet, origin);
+  }
+
+  // --- WorkbookReader -----------------------------------------------------
 
   /** All formula cells with their current values (for inspection/tests). */
   formulaCells(): { sheet: string; address: string; formula: string; value: CellValue }[] {
@@ -1397,32 +831,6 @@ export class Workbook implements WorkbookReader {
       }
     }
     return out;
-  }
-
-  /** Evaluate a standalone formula against this workbook. */
-  evaluateFormula(
-    formula: string,
-    sheet = "Sheet1",
-    origin: CellCoord = { row: 1 as never, col: 1 as never },
-  ): CellValue {
-    const body = formula.startsWith("=") ? formula.slice(1) : formula;
-    let ast: Node;
-    try {
-      ast = parseFormula(body, { origin });
-    } catch {
-      return NAME_ERR;
-    }
-    const ctx = this.evaluator.makeContext(
-      sheet,
-      origin.row,
-      origin.col,
-      this.nowFn,
-      this.randomFn,
-    );
-    const value = scalarize(this.evaluator.evaluate(ast, ctx), origin.row, origin.col);
-    // Same materialization as a stored formula result: an empty
-    // scalar result is 0.
-    return value.kind === "empty" ? num(0) : value;
   }
 
   get functions(): FunctionRegistry {
@@ -1468,32 +876,3 @@ export class WorkbookBuilder<S extends string = never> {
 }
 
 export type { RangeCoord };
-
-/** SUBTOTAL codes Excel writes into totals rows (1xx: ignore hidden). */
-const SUBTOTAL_CODES: Record<string, number> = {
-  average: 101,
-  countNums: 102,
-  count: 103,
-  max: 104,
-  min: 105,
-  stdDev: 107,
-  sum: 109,
-  var: 110,
-};
-
-/** Escape a column name for use inside a structured reference. */
-function escapeColumnName(name: string): string {
-  return name.replace(/([[\]#@'])/g, "'$1");
-}
-
-function tableInfoOf(t: TableModel): TableInfo {
-  return {
-    name: t.name,
-    sheet: t.sheet,
-    ref: `${colToLetters(t.startCol)}${t.startRow}:${colToLetters(t.endCol)}${t.endRow}`,
-    headerRow: t.headerRow,
-    totalsRow: t.totalsRow,
-    columns: t.columns.map((c) => ({ ...c })),
-    styleName: t.styleName,
-  };
-}
