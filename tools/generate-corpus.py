@@ -333,6 +333,41 @@ WORKBOOKS: dict[str, dict[str, dict[str, object]]] = {
             "E1": '=""', "E2": "=E1", "E3": "=COUNT(E1)", "E4": "=COUNTA(E1)",
         },
     },
+    # Criteria family: wildcards, escapes, relational criteria over
+    # mixed-type ranges, date criteria, dimension errors, SUMIF
+    # sum-range resizing, and array criteria.
+    "criteria": {
+        "Sheet1": {
+            "A1": 5, "A2": "5", "A4": 0, "A5": "apple", "A6": "Apple pie",
+            "A7": True, "A8": "TRUE", "A9": "*", "A10": 123,
+            "B1": 10, "B2": 20, "B3": 30, "B4": 40, "B5": 50,
+            "B6": 60, "B7": 70, "B8": 80, "B9": 90, "B10": 100,
+            "C1": "=DATE(2024,1,10)", "C2": "=DATE(2023,5,1)", "C3": "=DATE(2025,3,3)",
+            "F1": ">4",
+            "D1": "=COUNTIF(A1:A10,5)", "D2": '=COUNTIF(A1:A10,"5")',
+            "D3": '=COUNTIF(A1:A10,">=0")', "D4": '=COUNTIF(A1:A10,"<5")',
+            "D5": '=SUMIFS(B1:B10,A1:A10,"<5")', "D6": '=COUNTIF(A1:A10,"<>5")',
+            "D7": '=COUNTIF(A1:A10,"a*")', "D8": '=COUNTIF(A1:A10,"~*")',
+            "D9": '=COUNTIF(A1:A10,"*")', "D10": '=COUNTIF(A1:A10,"?")',
+            "D11": '=COUNTIF(A1:A10,"1*")', "D12": '=COUNTIF(A1:A10,"TRUE")',
+            "D13": "=COUNTIF(A1:A10,TRUE)", "D14": "=COUNTIF(A1:A10,Z9)",
+            "D15": '=COUNTIF(A1:A10,"=")', "D16": '=COUNTIF(A1:A10,"<>")',
+            "D17": '=SUMIF(A1:A10,"<5",B1)', "D18": '=SUMIFS(B1:B9,A1:A10,">=0")',
+            "D19": '=COUNTIFS(A1:B2,">0",A1:D1,">0")',
+            "D20": '=MAXIFS(B1:B10,A1:A10,">999")',
+            "D21": '=AVERAGEIFS(B1:B10,A1:A10,">999")',
+            "D22": '=MINIFS(B1:B10,A1:A10,"a*")',
+            "D23": '=COUNTIF(C1:C3,">2024-01-01")',
+            "D24": '=SUMIFS(B1:B3,C1:C3,">=2024-01-01")',
+            "D25": '=COUNTIF(A1:A10,"<>"&0)', "D26": '=COUNTIF(A1:A10,">FALSE")',
+            "D27": "=COUNTIF(A1:A10,F1)",
+            "D28": '=SUMIFS(B1:B10,A1:A10,">=0")',
+            "D29": '=COUNTIFS(A1:A10,">0",B1:B10,"<50")',
+            "D30": '=AVERAGEIF(A1:A10,"<5",B1)',
+            "E1": ("array", "E1:F1", '=COUNTIF(A1:A10,{">0","a*"})'),
+            "E3": ("array", "E3:E4", '=SUMIFS(B1:B10,A1:A10,{">0";"a*"})'),
+        },
+    },
     # Intersection (space) and union (comma in parentheses) reference
     # operators, plus INDEX area selection over a union.
     "refops": {

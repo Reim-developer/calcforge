@@ -4,6 +4,18 @@
 
 ### Changed
 
+- Criteria matching now follows Excel's criteria semantics
+  throughout the COUNTIF/SUMIF family: text criteria that parse
+  as numbers or dates match numeric text cells, relational
+  criteria compare empty cells as 0, date text criteria compare
+  against date serials, dimension checks compare shapes (a 2x2
+  range against a 1x4 range is `#VALUE!`), SUMIFS-family sum
+  ranges must match the criteria dimensions, SUMIF and
+  AVERAGEIF resize their sum range from its top-left cell,
+  wildcard escapes (`~*`) match literally, and array criteria
+  spill one result per criterion. Previously several of these
+  cases silently produced wrong counts or sums.
+
 - Empty-cell references materialize as Excel does: a formula whose
   scalar result is the empty value now stores 0 (`=A1` over a blank
   cell holds 0, and downstream references observe 0). Previously

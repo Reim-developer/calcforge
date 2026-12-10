@@ -3,19 +3,22 @@
  * Copyright 2026 Scheherazade
  * SPDX-License-Identifier: Apache-2.0
  */
-import { collectNumbers, flattenValues } from "@/engine/coercion";
+import { broadcastPick, broadcastShape, collectNumbers, flattenValues } from "@/engine/coercion";
 import {
   asRange,
   DIV0,
   EMPTY,
+  makeRange,
   NA_ERR,
   num,
   VALUE_ERR,
   type CellValue,
+  type EvalValue,
   type RangeValue,
 } from "@/engine/types";
-import { compileCriteria } from "./criteria";
-import { defineFunction, defineLazyFunction, type FunctionDef } from "./registry";
+import { compileCriteria, type CriteriaPredicate } from "./criteria";
+import { defineFunction, defineLazyFunction, type EvalContext, type FunctionDef } from "./registry";
+import type { Node } from "@/parser/ast";
 
 function mean(xs: readonly number[]): number {
   return xs.reduce((a, b) => a + b, 0) / xs.length;
@@ -27,45 +30,78 @@ function variance(xs: readonly number[], sample: boolean): number {
   return ss / (sample ? xs.length - 1 : xs.length);
 }
 
-interface CriteriaPair {
-  readonly range: RangeValue;
-  readonly predicate: (v: CellValue) => boolean;
+interface CriteriaInput {
+  /** Flattened cells per criteria range (union areas unpadded). */
+  readonly ranges: readonly (readonly CellValue[])[];
+  /** Raw criteria arguments (scalars or arrays to broadcast). */
+  readonly criteria: readonly EvalValue[];
+  /** Shape of the first criteria range, for SUMIF resizing. */
+  readonly shape: { readonly rows: number; readonly cols: number };
+  /** True when any criteria range is a multi-area union. */
+  readonly hasAreas: boolean;
 }
 
-function criteriaPairs(
-  ctx: Parameters<Parameters<typeof defineLazyFunction>[0]["impl"]>[0],
-  args: readonly Parameters<Parameters<typeof defineLazyFunction>[0]["impl"]>[1][number][],
+/** Flatten a range to its cells, dropping union padding. */
+function rangeCells(range: RangeValue): CellValue[] {
+  if (!range.areas || range.areas.length <= 1) return [...range.values];
+  const out: CellValue[] = [];
+  for (const area of range.areas) {
+    for (let r = 0; r < area.rows; r += 1) {
+      for (let c = 0; c < area.cols; c += 1) {
+        out.push(range.values[area.offset + r * range.cols + c] ?? EMPTY);
+      }
+    }
+  }
+  return out;
+}
+
+function criteriaInput(
+  ctx: EvalContext,
+  args: readonly Node[],
   offset: number,
-): CriteriaPair[] | CellValue {
-  const pairs: CriteriaPair[] = [];
-  for (let i = offset; i + 1 < args.length; i += 2) {
+  end: number = args.length,
+): CriteriaInput | CellValue {
+  if ((end - offset) % 2 !== 0) return VALUE_ERR;
+  const ranges: (readonly CellValue[])[] = [];
+  const criteria: EvalValue[] = [];
+  let shape: { rows: number; cols: number } | undefined;
+  let hasAreas = false;
+  for (let i = offset; i + 1 < end; i += 2) {
     const rangeNode = args[i];
     const critNode = args[i + 1];
     if (!rangeNode || !critNode) return VALUE_ERR;
     const rangeEval = ctx.evaluate(rangeNode);
     if (rangeEval.kind === "error") return rangeEval;
     const range: RangeValue = asRange(rangeEval, ctx.originRow, ctx.originCol);
+    const cells = rangeCells(range);
+    const areas = range.areas !== undefined && range.areas.length > 1;
+    if (shape === undefined) {
+      shape = { rows: range.rows, cols: range.cols };
+    } else if (!areas && !hasAreas && (range.rows !== shape.rows || range.cols !== shape.cols)) {
+      // Excel requires equal dimensions, not merely equal sizes.
+      return VALUE_ERR;
+    } else if (cells.length !== (ranges[0]?.length ?? 0)) {
+      return VALUE_ERR;
+    }
+    hasAreas = hasAreas || areas;
     const critEval = ctx.evaluate(critNode);
-    const crit: CellValue = critEval.kind === "range" ? (critEval.values[0] ?? EMPTY) : critEval;
-    if (crit.kind === "error") return crit;
-    pairs.push({ range, predicate: compileCriteria(crit) });
+    if (critEval.kind === "error") return critEval;
+    ranges.push(cells);
+    criteria.push(critEval);
   }
-  return pairs;
+  if (shape === undefined || ranges.length === 0) return VALUE_ERR;
+  return { ranges, criteria, shape, hasAreas };
 }
 
-function matchingIndices(pairs: readonly CriteriaPair[]): number[] | CellValue {
-  const first = pairs[0];
-  if (!first) return VALUE_ERR;
-  const size = first.range.rows * first.range.cols;
-  for (const p of pairs) {
-    if (p.range.rows * p.range.cols !== size) return VALUE_ERR;
-  }
+function matchingIndices(input: CriteriaInput, predicates: readonly CriteriaPredicate[]): number[] {
+  const size = input.ranges[0]?.length ?? 0;
   const out: number[] = [];
   for (let i = 0; i < size; i += 1) {
     let ok = true;
-    for (const p of pairs) {
-      const v = p.range.values[i] ?? EMPTY;
-      if (!p.predicate(v)) {
+    for (let p = 0; p < predicates.length; p += 1) {
+      const predicate = predicates[p];
+      const v = input.ranges[p]?.[i] ?? EMPTY;
+      if (!predicate?.(v)) {
         ok = false;
         break;
       }
@@ -73,6 +109,120 @@ function matchingIndices(pairs: readonly CriteriaPair[]): number[] | CellValue {
     if (ok) out.push(i);
   }
   return out;
+}
+
+/**
+ * Run a criteria aggregation. Array criteria broadcast element-wise
+ * (COUNTIF(range, {">1",">2"}) spills one result per criterion);
+ * scalar criteria produce a scalar.
+ */
+function criteriaAggregate(
+  ctx: EvalContext,
+  input: CriteriaInput,
+  aggregate: (indices: number[]) => CellValue,
+): EvalValue {
+  const shape = broadcastShape(input.criteria);
+  const runAt = (r: number, c: number): CellValue => {
+    const predicates: CriteriaPredicate[] = [];
+    for (const crit of input.criteria) {
+      const picked = broadcastPick(crit, r, c);
+      if (picked.kind === "error") return picked;
+      predicates.push(compileCriteria(picked));
+    }
+    return aggregate(matchingIndices(input, predicates));
+  };
+  if (shape.rows * shape.cols === 1) return runAt(0, 0);
+  const values: CellValue[] = [];
+  for (let r = 0; r < shape.rows; r += 1) {
+    for (let c = 0; c < shape.cols; c += 1) values.push(runAt(r, c));
+  }
+  return makeRange(shape.rows, shape.cols, values, ctx.originRow, ctx.originCol);
+}
+
+/**
+ * Cells of a SUMIF/AVERAGEIF sum range aligned to the criteria
+ * positions. A reference sum range resizes to the criteria shape
+ * from its top-left cell (Excel semantics); an array sum range is
+ * indexed positionally, missing positions reading as empty.
+ */
+function resizedSumCells(
+  ctx: EvalContext,
+  node: Node,
+  input: CriteriaInput,
+): readonly CellValue[] | CellValue {
+  const ref = ctx.resolveRef(node);
+  if (ref && !input.hasAreas) {
+    const rect = ctx.readRange(
+      ref.sheet,
+      ref.startRow,
+      ref.startCol,
+      ref.startRow + input.shape.rows - 1,
+      ref.startCol + input.shape.cols - 1,
+    );
+    return rangeCells(rect);
+  }
+  const evaluated = ctx.evaluate(node);
+  if (evaluated.kind === "error") return evaluated;
+  return rangeCells(asRange(evaluated, ctx.originRow, ctx.originCol));
+}
+
+/**
+ * Cells of an IFS sum range: dimensions must match the criteria
+ * ranges exactly, otherwise #VALUE!.
+ */
+function strictSumCells(
+  ctx: EvalContext,
+  node: Node,
+  input: CriteriaInput,
+): readonly CellValue[] | CellValue {
+  const evaluated = ctx.evaluate(node);
+  if (evaluated.kind === "error") return evaluated;
+  const range: RangeValue = asRange(evaluated, ctx.originRow, ctx.originCol);
+  const cells = rangeCells(range);
+  const areas = range.areas !== undefined && range.areas.length > 1;
+  if (
+    !areas &&
+    !input.hasAreas &&
+    (range.rows !== input.shape.rows || range.cols !== input.shape.cols)
+  ) {
+    return VALUE_ERR;
+  }
+  if (cells.length !== (input.ranges[0]?.length ?? 0)) return VALUE_ERR;
+  return cells;
+}
+
+function sumAt(cells: readonly CellValue[], indices: readonly number[]): CellValue {
+  let total = 0;
+  for (const i of indices) {
+    const v = cells[i] ?? EMPTY;
+    if (v.kind === "error") return v;
+    if (v.kind === "number") total += v.value;
+  }
+  return num(total);
+}
+
+function averageAt(cells: readonly CellValue[], indices: readonly number[]): CellValue {
+  const xs: number[] = [];
+  for (const i of indices) {
+    const v = cells[i] ?? EMPTY;
+    if (v.kind === "error") return v;
+    if (v.kind === "number") xs.push(v.value);
+  }
+  return xs.length === 0 ? DIV0 : num(mean(xs));
+}
+
+function extremeAt(
+  cells: readonly CellValue[],
+  indices: readonly number[],
+  pick: (a: number, b: number) => number,
+): CellValue {
+  let best: number | undefined;
+  for (const i of indices) {
+    const v = cells[i] ?? EMPTY;
+    if (v.kind === "error") return v;
+    if (v.kind === "number") best = best === undefined ? v.value : pick(best, v.value);
+  }
+  return num(best ?? 0);
 }
 
 export const statisticalFunctions: FunctionDef[] = [
@@ -269,20 +419,18 @@ export const statisticalFunctions: FunctionDef[] = [
     minArgs: 2,
     maxArgs: 2,
     impl: (ctx, args) => {
-      const pairs = criteriaPairs(ctx, args, 0);
-      if (!Array.isArray(pairs)) return pairs;
-      const idx = matchingIndices(pairs);
-      return Array.isArray(idx) ? num(idx.length) : idx;
+      const input = criteriaInput(ctx, args, 0);
+      if (!("ranges" in input)) return input;
+      return criteriaAggregate(ctx, input, (idx) => num(idx.length));
     },
   }),
   defineLazyFunction({
     name: "COUNTIFS",
     minArgs: 2,
     impl: (ctx, args) => {
-      const pairs = criteriaPairs(ctx, args, 0);
-      if (!Array.isArray(pairs)) return pairs;
-      const idx = matchingIndices(pairs);
-      return Array.isArray(idx) ? num(idx.length) : idx;
+      const input = criteriaInput(ctx, args, 0);
+      if (!("ranges" in input)) return input;
+      return criteriaAggregate(ctx, input, (idx) => num(idx.length));
     },
   }),
   defineLazyFunction({
@@ -290,26 +438,13 @@ export const statisticalFunctions: FunctionDef[] = [
     minArgs: 2,
     maxArgs: 3,
     impl: (ctx, args) => {
-      const pairs = criteriaPairs(ctx, args, 0);
-      if (!Array.isArray(pairs)) return pairs;
-      const idx = matchingIndices(pairs);
-      if (!Array.isArray(idx)) return idx;
-      const sumRangeNode = args[2];
-      const first = pairs[0];
-      if (!first) return VALUE_ERR;
-      let sumRange = first.range;
-      if (sumRangeNode) {
-        const ev = ctx.evaluate(sumRangeNode);
-        if (ev.kind === "error") return ev;
-        if (ev.kind === "range") sumRange = ev;
-      }
-      let total = 0;
-      for (const i of idx) {
-        const v = sumRange.values[i];
-        if (v?.kind === "error") return v;
-        if (v?.kind === "number") total += v.value;
-      }
-      return num(total);
+      const input = criteriaInput(ctx, args, 0, 2);
+      if (!("ranges" in input)) return input;
+      const sumNode = args[2];
+      const cells = sumNode ? resizedSumCells(ctx, sumNode, input) : input.ranges[0];
+      if (cells === undefined) return VALUE_ERR;
+      if ("kind" in cells) return cells;
+      return criteriaAggregate(ctx, input, (idx) => sumAt(cells, idx));
     },
   }),
   defineLazyFunction({
@@ -318,20 +453,11 @@ export const statisticalFunctions: FunctionDef[] = [
     impl: (ctx, args) => {
       const sumNode = args[0];
       if (!sumNode) return VALUE_ERR;
-      const sumEval = ctx.evaluate(sumNode);
-      if (sumEval.kind === "error") return sumEval;
-      const sumRange: RangeValue = asRange(sumEval, ctx.originRow, ctx.originCol);
-      const pairs = criteriaPairs(ctx, args, 1);
-      if (!Array.isArray(pairs)) return pairs;
-      const idx = matchingIndices(pairs);
-      if (!Array.isArray(idx)) return idx;
-      let total = 0;
-      for (const i of idx) {
-        const v = sumRange.values[i];
-        if (v?.kind === "error") return v;
-        if (v?.kind === "number") total += v.value;
-      }
-      return num(total);
+      const input = criteriaInput(ctx, args, 1);
+      if (!("ranges" in input)) return input;
+      const cells = strictSumCells(ctx, sumNode, input);
+      if ("kind" in cells) return cells;
+      return criteriaAggregate(ctx, input, (idx) => sumAt(cells, idx));
     },
   }),
   defineLazyFunction({
@@ -339,26 +465,13 @@ export const statisticalFunctions: FunctionDef[] = [
     minArgs: 2,
     maxArgs: 3,
     impl: (ctx, args) => {
-      const pairs = criteriaPairs(ctx, args, 0);
-      if (!Array.isArray(pairs)) return pairs;
-      const idx = matchingIndices(pairs);
-      if (!Array.isArray(idx)) return idx;
+      const input = criteriaInput(ctx, args, 0, 2);
+      if (!("ranges" in input)) return input;
       const avgNode = args[2];
-      const first = pairs[0];
-      if (!first) return VALUE_ERR;
-      let avgRange = first.range;
-      if (avgNode) {
-        const ev = ctx.evaluate(avgNode);
-        if (ev.kind === "error") return ev;
-        if (ev.kind === "range") avgRange = ev;
-      }
-      const xs: number[] = [];
-      for (const i of idx) {
-        const v = avgRange.values[i];
-        if (v?.kind === "error") return v;
-        if (v?.kind === "number") xs.push(v.value);
-      }
-      return xs.length === 0 ? DIV0 : num(mean(xs));
+      const cells = avgNode ? resizedSumCells(ctx, avgNode, input) : input.ranges[0];
+      if (cells === undefined) return VALUE_ERR;
+      if ("kind" in cells) return cells;
+      return criteriaAggregate(ctx, input, (idx) => averageAt(cells, idx));
     },
   }),
   defineLazyFunction({
@@ -367,20 +480,11 @@ export const statisticalFunctions: FunctionDef[] = [
     impl: (ctx, args) => {
       const avgNode = args[0];
       if (!avgNode) return VALUE_ERR;
-      const avgEval = ctx.evaluate(avgNode);
-      if (avgEval.kind === "error") return avgEval;
-      const avgRange: RangeValue = asRange(avgEval, ctx.originRow, ctx.originCol);
-      const pairs = criteriaPairs(ctx, args, 1);
-      if (!Array.isArray(pairs)) return pairs;
-      const idx = matchingIndices(pairs);
-      if (!Array.isArray(idx)) return idx;
-      const xs: number[] = [];
-      for (const i of idx) {
-        const v = avgRange.values[i];
-        if (v?.kind === "error") return v;
-        if (v?.kind === "number") xs.push(v.value);
-      }
-      return xs.length === 0 ? DIV0 : num(mean(xs));
+      const input = criteriaInput(ctx, args, 1);
+      if (!("ranges" in input)) return input;
+      const cells = strictSumCells(ctx, avgNode, input);
+      if ("kind" in cells) return cells;
+      return criteriaAggregate(ctx, input, (idx) => averageAt(cells, idx));
     },
   }),
   defineLazyFunction({
@@ -389,19 +493,11 @@ export const statisticalFunctions: FunctionDef[] = [
     impl: (ctx, args) => {
       const maxNode = args[0];
       if (!maxNode) return VALUE_ERR;
-      const ev = ctx.evaluate(maxNode);
-      if (ev.kind === "error") return ev;
-      const range: RangeValue = asRange(ev, ctx.originRow, ctx.originCol);
-      const pairs = criteriaPairs(ctx, args, 1);
-      if (!Array.isArray(pairs)) return pairs;
-      const idx = matchingIndices(pairs);
-      if (!Array.isArray(idx)) return idx;
-      let best: number | undefined;
-      for (const i of idx) {
-        const v = range.values[i];
-        if (v?.kind === "number") best = best === undefined ? v.value : Math.max(best, v.value);
-      }
-      return num(best ?? 0);
+      const input = criteriaInput(ctx, args, 1);
+      if (!("ranges" in input)) return input;
+      const cells = strictSumCells(ctx, maxNode, input);
+      if ("kind" in cells) return cells;
+      return criteriaAggregate(ctx, input, (idx) => extremeAt(cells, idx, Math.max));
     },
   }),
   defineLazyFunction({
@@ -410,19 +506,11 @@ export const statisticalFunctions: FunctionDef[] = [
     impl: (ctx, args) => {
       const minNode = args[0];
       if (!minNode) return VALUE_ERR;
-      const ev = ctx.evaluate(minNode);
-      if (ev.kind === "error") return ev;
-      const range: RangeValue = asRange(ev, ctx.originRow, ctx.originCol);
-      const pairs = criteriaPairs(ctx, args, 1);
-      if (!Array.isArray(pairs)) return pairs;
-      const idx = matchingIndices(pairs);
-      if (!Array.isArray(idx)) return idx;
-      let best: number | undefined;
-      for (const i of idx) {
-        const v = range.values[i];
-        if (v?.kind === "number") best = best === undefined ? v.value : Math.min(best, v.value);
-      }
-      return num(best ?? 0);
+      const input = criteriaInput(ctx, args, 1);
+      if (!("ranges" in input)) return input;
+      const cells = strictSumCells(ctx, minNode, input);
+      if ("kind" in cells) return cells;
+      return criteriaAggregate(ctx, input, (idx) => extremeAt(cells, idx, Math.min));
     },
   }),
   defineFunction({

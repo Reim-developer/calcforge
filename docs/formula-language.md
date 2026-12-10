@@ -294,6 +294,46 @@ text and boolean values inside ranges, and propagate errors found
 in ranges. Scalar arguments coerce by sections 5.1-5.3, so
 `SUM("3", TRUE)` is 4 while `SUM(A1:A2)` over text cells is 0.
 
+### 5.6 Criteria matching
+
+The COUNTIF/SUMIF family (COUNTIF, COUNTIFS, SUMIF, SUMIFS,
+AVERAGEIF, AVERAGEIFS, MAXIFS, MINIFS) matches cells against
+criteria with Excel's criteria semantics, which differ from cell
+comparison:
+
+1. A criteria is an optional operator (`=`, `<>`, `<`, `<=`, `>`,
+   `>=`) followed by an operand. A bare operand means `=`.
+2. Equality is type-aware. A numeric criteria value matches
+   number cells. A text operand that parses as a number or a
+   date also matches numeric text cells. A `TRUE` or `FALSE`
+   text operand matches boolean cells and matching text cells.
+   A criteria given by an empty cell acts as the numeric
+   criteria 0. Text equality is case-insensitive.
+3. Empty cells match only the empty criteria (`=` or `""`).
+   `<>` matches every non-empty cell, error cells included;
+   `<>x` matches every cell not equal to x, error cells
+   included.
+4. Relational criteria with a numeric operand compare number
+   cells and numeric text cells; an empty cell compares as 0.
+   Boolean and non-numeric text cells never match. A boolean
+   operand compares boolean cells only; a text operand compares
+   text cells, with empty as `""`.
+5. Wildcards (`*`, `?`, with `~` escaping `*`, `?`, `~`) apply
+   to equality criteria. A pattern with a literal character also
+   matches number cells by their general-format text (`1*`
+   matches 123); a pattern of wildcards only matches text cells.
+6. All criteria ranges in one call must have equal dimensions;
+   otherwise the result is `#VALUE!`. The IFS sum ranges must
+   match the criteria dimensions exactly. SUMIF and AVERAGEIF
+   resize their sum range to the criteria shape from its
+   top-left cell.
+7. Array criteria broadcast: `COUNTIF(range, {">1",">2"})`
+   spills one result per criterion.
+
+MAXIFS and MINIFS return 0 when nothing matches; AVERAGEIFS
+returns `#DIV/0!`. An error in a summed or averaged cell at a
+matching position propagates.
+
 ## 6. Dates and times
 
 Dates are serial numbers in the Excel 1900 system, including the

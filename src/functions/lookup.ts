@@ -27,7 +27,7 @@ import {
   type RangeValue,
 } from "@/engine/types";
 import { collectPrecedents, type Node } from "@/parser/ast";
-import { compileCriteria } from "./criteria";
+import { wildcardEqual } from "./criteria";
 import { defineFunction, defineLazyFunction, type FunctionDef } from "./registry";
 
 function collectNameNodes(node: Node): Extract<Node, { type: "name" }>[] {
@@ -72,8 +72,9 @@ function collectNameNodes(node: Node): Extract<Node, { type: "name" }>[] {
 function valuesEqualLoose(a: CellValue, b: CellValue): boolean {
   if (a.kind === "error" || b.kind === "error") return false;
   if (a.kind === "string" && b.kind === "string") {
-    // Lookup text matching supports wildcards in exact-match mode.
-    return compileCriteria(b)(a);
+    // Exact-match lookups (MATCH/VLOOKUP type 0) support wildcards
+    // in the lookup text; operator prefixes stay literal.
+    return wildcardEqual(b.value, a);
   }
   const c = compareValues(a, b);
   return typeof c === "number" && c === 0;

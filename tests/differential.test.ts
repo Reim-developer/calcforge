@@ -194,6 +194,65 @@ const KNOWN_DIVERGENCES: Record<string, Divergence> = {
       "oracle: LibreOffice ISNUMBER over an empty-reference result is FALSE; Excel materializes 0",
     expected: "TRUE",
   },
+  // Criteria relational comparisons: Excel compares empty cells as
+  // 0 and excludes booleans and non-numeric text from numeric
+  // criteria. LibreOffice excludes empty cells, counts booleans as
+  // 1/0, and applies its text-over-number ordering to some text
+  // cells, so the matched rows differ.
+  "criteria:Sheet1!D3": {
+    classification:
+      "oracle: LibreOffice numeric criteria exclude empty cells; Excel compares them as 0",
+    expected: "5",
+  },
+  "criteria:Sheet1!D5": {
+    classification:
+      "oracle: LibreOffice numeric criteria exclude empty cells and count TRUE as 1; Excel compares empty as 0 and excludes booleans",
+    expected: "70",
+  },
+  "criteria:Sheet1!D17": {
+    classification:
+      "oracle: LibreOffice numeric criteria exclude empty cells and count TRUE as 1; Excel compares empty as 0 and excludes booleans",
+    expected: "70",
+  },
+  "criteria:Sheet1!D28": {
+    classification:
+      "oracle: LibreOffice numeric criteria exclude empty cells and apply text ordering to some text cells; Excel compares empty as 0 and excludes text",
+    expected: "200",
+  },
+  "criteria:Sheet1!D29": {
+    classification:
+      "oracle: LibreOffice >0 criteria exclude numeric text; Excel coerces numeric text",
+    expected: "2",
+  },
+  "criteria:Sheet1!D30": {
+    classification:
+      "oracle: LibreOffice numeric criteria exclude empty cells and count TRUE as 1; Excel compares empty as 0 and excludes booleans",
+    expected: "35",
+  },
+  "criteria:Sheet1!E3": {
+    classification:
+      "oracle: LibreOffice >0 criteria apply text ordering to some text cells; Excel excludes text from numeric criteria",
+    expected: "130",
+  },
+  // Wildcard-only patterns: Excel matches text cells only.
+  // LibreOffice also matches numbers and booleans by their text.
+  "criteria:Sheet1!D9": {
+    classification:
+      "oracle: LibreOffice * criteria match numbers and booleans; Excel matches text only",
+    expected: "5",
+  },
+  "criteria:Sheet1!D10": {
+    classification:
+      "oracle: LibreOffice ? criteria match single-digit numbers; Excel matches text only",
+    expected: "2",
+  },
+  // Boolean relational criteria compare boolean cells only in
+  // Excel; LibreOffice also compares numbers against booleans.
+  "criteria:Sheet1!D26": {
+    classification:
+      "oracle: LibreOffice >FALSE criteria count numbers; Excel compares boolean cells only",
+    expected: "1",
+  },
 };
 
 function valuesMatch(actual: CellValue, expected: CellValue): boolean {
