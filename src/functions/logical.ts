@@ -72,7 +72,7 @@ function logicalAggregate(
       let saw = false;
       let result = initial;
       for (const a of args) {
-        const values = a.kind === "range" ? a.values : [a];
+        const values = a.kind === "range" ? a.values : [a.kind === "lambda" ? VALUE_ERR : a];
         for (const v of values) {
           if (v.kind === "error") return v;
           if (v.kind === "empty") continue;

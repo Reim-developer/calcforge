@@ -309,6 +309,9 @@ function definedNameText(value: EvalValue): string {
       return value.code;
     case "empty":
       return '""';
+    case "lambda":
+      // A lambda defined name stores its defining formula text.
+      return value.source !== undefined ? prefixFutureFunctions(value.source) : "#CALC!";
     case "range": {
       const rows: string[] = [];
       for (let r = 0; r < value.rows; r += 1) {

@@ -7,6 +7,7 @@
  * Core value model. Every cell evaluates to exactly one {@link CellValue};
  * errors are values, never thrown across the public API.
  */
+import type { LambdaValue } from "@/engine/environment";
 
 export const ERROR_CODES = [
   "#DIV/0!",
@@ -82,7 +83,7 @@ export interface RangeValue {
   readonly areas?: readonly RangeArea[];
 }
 
-export type EvalValue = CellValue | RangeValue;
+export type EvalValue = CellValue | RangeValue | LambdaValue;
 
 export function isRange(v: EvalValue): v is RangeValue {
   return v.kind === "range";
@@ -112,7 +113,9 @@ export function makeRange(
 
 /** View a value as a range: ranges pass through, scalars become 1x1. */
 export function asRange(v: EvalValue, originRow: number, originCol: number): RangeValue {
-  return v.kind === "range" ? v : makeRange(1, 1, [v], originRow, originCol);
+  if (v.kind === "range") return v;
+  // A lambda is not a value a range can hold: it reads as #VALUE!.
+  return makeRange(1, 1, [v.kind === "lambda" ? VALUE_ERR : v], originRow, originCol);
 }
 
 export function rangeAt(r: RangeValue, row: number, col: number): CellValue {

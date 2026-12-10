@@ -264,7 +264,7 @@ export const statisticalFunctions: FunctionDef[] = [
         } else {
           const evaluated = ctx.evaluate(argNode);
           if (evaluated.kind === "range") values.push(...evaluated.values);
-          else values.push(evaluated);
+          else values.push(evaluated.kind === "lambda" ? VALUE_ERR : evaluated);
         }
       }
       if (base === 3) {

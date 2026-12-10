@@ -509,7 +509,7 @@ function resolveDefinedName(wb: Workbook, text: string): EvalValue | undefined {
       cols = Math.max(cols, parts.length);
       for (const part of parts) {
         const v = resolveDefinedName(wb, part.trim());
-        values.push(v !== undefined && v.kind !== "range" ? v : EMPTY);
+        values.push(v !== undefined && v.kind !== "range" && v.kind !== "lambda" ? v : EMPTY);
       }
     }
     return makeRange(rows.length, cols, values, 1, 1, undefined);

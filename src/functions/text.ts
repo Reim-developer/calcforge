@@ -86,7 +86,7 @@ function delimiterList(ctx: EvalContext, node: Node | undefined): string[] | Cel
   if (!node || node.type === "missing") return [];
   const value = ctx.evaluate(node);
   if (value.kind === "error") return value;
-  const cells = value.kind === "range" ? value.values : [value];
+  const cells = value.kind === "range" ? value.values : [value.kind === "lambda" ? VALUE_ERR : value];
   const out: string[] = [];
   for (const cell of cells) {
     if (cell.kind === "error") return cell;
@@ -281,6 +281,7 @@ export const textFunctions: FunctionDef[] = [
           out += flattenText(a).join("");
         } else {
           if (a.kind === "error") return a;
+          if (a.kind === "lambda") return VALUE_ERR;
           out += textOf(a);
         }
       }
@@ -307,7 +308,7 @@ export const textFunctions: FunctionDef[] = [
     impl: (_c, delim, ignoreEmpty, ...args) => {
       const parts: string[] = [];
       for (const a of args) {
-        const values = a.kind === "range" ? a.values : [a];
+        const values = a.kind === "range" ? a.values : [a.kind === "lambda" ? VALUE_ERR : a];
         for (const v of values) {
           if (v.kind === "error") return v;
           const t = textOf(v);
@@ -514,7 +515,8 @@ export const textFunctions: FunctionDef[] = [
           : NA_ERR;
       const textValue = ctx.evaluate(textNode);
       if (textValue.kind === "error") return textValue;
-      const texts = textValue.kind === "range" ? textValue.values : [textValue];
+      const texts =
+        textValue.kind === "range" ? textValue.values : [textValue.kind === "lambda" ? VALUE_ERR : textValue];
       const grids: CellValue[][] = [];
       let width = 1;
       for (const cell of texts) {

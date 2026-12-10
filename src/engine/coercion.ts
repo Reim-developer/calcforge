@@ -269,6 +269,8 @@ export function compareOp(op: string, a: CellValue, b: CellValue): CellValue {
  * origin cell; #VALUE! when the origin does not intersect the range.
  */
 export function scalarize(v: EvalValue, originRow: number, originCol: number): CellValue {
+  // A lambda has no scalar value: arithmetic on one is #VALUE!.
+  if (v.kind === "lambda") return VALUE_ERR;
   if (v.kind !== "range") return v;
   const r = v;
   // A multi-area union has no single scalar value (Excel: #VALUE!).
@@ -299,6 +301,8 @@ export function collectNumbers(args: readonly EvalValue[]): number[] | CellValue
       }
     } else if (a.kind === "error") {
       return a;
+    } else if (a.kind === "lambda") {
+      return VALUE_ERR;
     } else if (a.kind === "number") {
       out.push(a.value);
     } else if (a.kind === "empty") {
@@ -334,6 +338,7 @@ export function broadcastShape(values: readonly EvalValue[]): { rows: number; co
 
 /** Element of a broadcast operand at (r, c); #N/A past its extent. */
 export function broadcastPick(v: EvalValue, r: number, c: number): CellValue {
+  if (v.kind === "lambda") return VALUE_ERR;
   if (v.kind !== "range") return v;
   const rr = v.rows === 1 ? 0 : r;
   const cc = v.cols === 1 ? 0 : c;
@@ -347,6 +352,7 @@ export function broadcastPick(v: EvalValue, r: number, c: number): CellValue {
   const out: CellValue[] = [];
   for (const a of args) {
     if (a.kind === "range") out.push(...a.values);
+    else if (a.kind === "lambda") out.push(VALUE_ERR);
     else out.push(a);
   }
   return out;

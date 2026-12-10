@@ -235,6 +235,7 @@ export class Evaluator {
       }
       case "unary": {
         const operandEval = this.evaluate(node.operand, ctx);
+        if (operandEval.kind === "lambda") return VALUE_ERR;
         if (operandEval.kind === "range" && operandEval.areas && operandEval.areas.length > 1) {
           return VALUE_ERR;
         }
@@ -261,6 +262,7 @@ export class Evaluator {
       case "binary": {
         const leftEval = this.evaluate(node.left, ctx);
         const rightEval = this.evaluate(node.right, ctx);
+        if (leftEval.kind === "lambda" || rightEval.kind === "lambda") return VALUE_ERR;
         const multiArea = (v: EvalValue): boolean =>
           v.kind === "range" && v.areas !== undefined && v.areas.length > 1;
         if (multiArea(leftEval) || multiArea(rightEval)) return VALUE_ERR;

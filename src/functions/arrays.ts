@@ -158,6 +158,7 @@ function optArg<T>(
     if (first.kind === "empty") return fallback;
     return convert(first);
   }
+  if (v.kind === "lambda") return VALUE_ERR;
   return convert(v);
 }
 
@@ -177,7 +178,7 @@ function optBoolean(v: EvalValue, fallback: boolean): boolean | CellValue {
 
 /** Flatten a scalar-or-array numeric argument to a list. */
 function numberList(v: EvalValue): number[] | CellValue {
-  const cells = v.kind === "range" ? v.values : [v];
+  const cells = v.kind === "range" ? v.values : [v.kind === "lambda" ? VALUE_ERR : v];
   const out: number[] = [];
   for (const cell of cells) {
     const n = toNumber(cell);

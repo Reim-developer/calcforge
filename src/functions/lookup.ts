@@ -326,7 +326,7 @@ export const lookupFunctions: FunctionDef[] = [
         const found = searchIndex(values, target, matchMode, searchMode);
         if (found < 0) {
           const fallback = notFound();
-          if (fallback.kind === "range") return fallback;
+          if (fallback.kind === "range" || fallback.kind === "lambda") return fallback;
           return [fallback];
         }
         const out: CellValue[] = [];
