@@ -475,6 +475,46 @@ WORKBOOKS: dict[str, dict[str, dict[str, object]]] = {
             "D12": "=AVERAGE((A1:A3,C1:C3))",
         },
     },
+    # LET/LAMBDA family. LibreOffice 24.2 evaluates LAMBDA defined
+    # names (including recursion) but does not implement LET, MAP,
+    # REDUCE, SCAN, BYROW, BYCOL, MAKEARRAY, ISOMITTED, or immediate
+    # LAMBDA invocation; those cells are classified divergences in
+    # the differential test with Excel values asserted.
+    "lambda": {
+        "Sheet1": {
+            "__defined_names__": {
+                "FACTORIAL": "LAMBDA(n,IF(n<=1,1,n*FACTORIAL(n-1)))",
+                "DBL": "LAMBDA(x,x*2)",
+                "ADD2": "LAMBDA(a,b,a+b)",
+                "ADDB": "LAMBDA(x,x+Sheet1!$A$1)",
+            },
+            "A1": 3, "A2": 1, "A3": 2, "A4": 4,
+            "B1": "=FACTORIAL(0)", "B2": "=FACTORIAL(5)", "B3": "=FACTORIAL(10)",
+            "B4": "=DBL(21)", "B5": "=DBL(A1)", "B6": "=ADD2(2,3)",
+            "B7": "=SUM(FACTORIAL(3),FACTORIAL(4))", "B8": "=ADDB(10)",
+            "B9": "=FACTORIAL(FACTORIAL(3))",
+            "C1": "=LET(x,5,x*2)",
+            "C2": "=LET(x,A1*2,y,x+1,y*3)",
+            "C3": "=LET(x,1/0,5)",
+            "C4": "=LAMBDA(x,x+1)(5)",
+            "C5": "=LAMBDA(x,[y],IF(ISOMITTED(y),x,x+y))(5)",
+            "C6": "=LAMBDA(x,[y],IF(ISOMITTED(y),x,x+y))(5,3)",
+            "C7": "=LET(a,10,LAMBDA(x,x+a))(5)",
+            "C8": "=LET(f,LAMBDA(x,x*3),f(4))",
+            "C9": "=SUM(MAP(A1:A4,LAMBDA(x,x*x)))",
+            "C10": "=SUM(MAP(A1:A4,A4:A1,LAMBDA(x,y,x+y)))",
+            "C11": "=REDUCE(0,A1:A4,LAMBDA(a,v,a+v))",
+            "C12": "=SUM(SCAN(0,A1:A4,LAMBDA(a,v,a+v)))",
+            "C13": "=SUM(BYROW(A1:A4,LAMBDA(r,SUM(r))))",
+            "C14": "=SUM(BYCOL(A1:A4,LAMBDA(c,MAX(c))))",
+            "C15": "=SUM(MAKEARRAY(2,3,LAMBDA(r,c,r*c)))",
+            "C16": "=LAMBDA(x,x+1)",
+            "C17": "=SUM(MAP(A1:A4,LAMBDA(x,IF(x=2,1/0,x))))",
+            "C18": "=REDUCE(0,A1:A4,LAMBDA(a,v,IF(v=2,1/0,a+v)))",
+            "C19": ("array", "C19:C22", "=MAP(A1:A4,LAMBDA(x,IF(x=2,1/0,x*10)))"),
+            "C23": ("array", "C23:C26", "=SCAN(0,A1:A4,LAMBDA(a,v,a+v))"),
+        },
+    },
 }
 
 
@@ -482,6 +522,8 @@ XLFN_FUNCTIONS = [
     "IFS", "SWITCH", "XOR", "IFNA", "XLOOKUP", "STDEV.S", "STDEV.P",
     "VAR.S", "VAR.P", "RANK.EQ", "PERCENTILE.INC", "MAXIFS", "MINIFS",
     "DAYS", "TEXTJOIN", "CONCAT", "XMATCH", "TEXTSPLIT", "TEXTBEFORE", "TEXTAFTER",
+    "LET", "LAMBDA", "ISOMITTED", "MAP", "REDUCE", "SCAN", "BYROW", "BYCOL",
+    "MAKEARRAY",
 ]
 
 
@@ -506,6 +548,14 @@ def write_raw(name: str, sheets: dict[str, dict[str, object]]) -> Path:
         else:
             ws = wb.create_sheet(sheet_name)
         for address, value in cells.items():
+            if address == "__defined_names__":
+                from openpyxl.workbook.defined_name import DefinedName
+
+                for dn_name, dn_text in value.items():
+                    wb.defined_names[dn_name] = DefinedName(
+                        name=dn_name, attr_text=xlfn(dn_text)
+                    )
+                continue
             if address == "__layout__":
                 for merge in value.get("merges", []):
                     ws.merge_cells(merge)

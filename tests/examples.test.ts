@@ -98,6 +98,21 @@ describe("examples", () => {
     ]);
   });
 
+  it("lambda", async () => {
+    expect(await runExample("lambda")).toEqual([
+      "Total with tax (LET): 66",
+      "FACTORIAL(6): 720",
+      "Sum of squares (MAP): 1400",
+      "Product (REDUCE): 6000",
+      "Running totals (SCAN): 10, 30, 60",
+      "Row revenues (BYROW): 20, 60, 120",
+      "Lambda cell value: #CALC!",
+      "Lambda cell H1(21): 42",
+      "Optional param omitted: 10",
+      "Optional param given: 8",
+    ]);
+  });
+
   it("lookup-and-custom-functions", async () => {
     expect(await runExample("lookup-and-custom-functions")).toEqual([
       "banana price: 20",

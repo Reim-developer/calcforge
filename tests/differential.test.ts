@@ -501,6 +501,46 @@ const KNOWN_DIVERGENCES: Record<string, Divergence> = {
     classification: "oracle: LibreOffice 24.2 lacks TEXTSPLIT/TEXTBEFORE/TEXTAFTER",
     expected: "#VALUE!",
   },
+  // LibreOffice 24.2 does not implement LET, MAP, REDUCE, SCAN, BYROW,
+  // BYCOL, MAKEARRAY, ISOMITTED, immediate LAMBDA invocation, or
+  // calling a LAMBDA defined name (#NAME?/#VALUE!/#N/A cached). The
+  // expected values below are Excel semantics (Microsoft LET/LAMBDA
+  // documentation), hand-derived and asserted by the spec block.
+  "lambda:Sheet1!B1": { classification: "oracle: LibreOffice 24.2 cannot call LAMBDA defined names", expected: "1" },
+  "lambda:Sheet1!B2": { classification: "oracle: LibreOffice 24.2 cannot call LAMBDA defined names", expected: "120" },
+  "lambda:Sheet1!B3": { classification: "oracle: LibreOffice 24.2 cannot call LAMBDA defined names", expected: "3628800" },
+  "lambda:Sheet1!B4": { classification: "oracle: LibreOffice 24.2 cannot call LAMBDA defined names", expected: "42" },
+  "lambda:Sheet1!B5": { classification: "oracle: LibreOffice 24.2 cannot call LAMBDA defined names", expected: "6" },
+  "lambda:Sheet1!B6": { classification: "oracle: LibreOffice 24.2 cannot call LAMBDA defined names", expected: "5" },
+  "lambda:Sheet1!B7": { classification: "oracle: LibreOffice 24.2 cannot call LAMBDA defined names", expected: "30" },
+  "lambda:Sheet1!B8": { classification: "oracle: LibreOffice 24.2 cannot call LAMBDA defined names", expected: "13" },
+  "lambda:Sheet1!B9": { classification: "oracle: LibreOffice 24.2 cannot call LAMBDA defined names", expected: "720" },
+  "lambda:Sheet1!C1": { classification: "oracle: LibreOffice 24.2 lacks LET", expected: "10" },
+  "lambda:Sheet1!C2": { classification: "oracle: LibreOffice 24.2 lacks LET", expected: "21" },
+  "lambda:Sheet1!C3": { classification: "oracle: LibreOffice 24.2 lacks LET", expected: "#DIV/0!" },
+  "lambda:Sheet1!C4": { classification: "oracle: LibreOffice 24.2 lacks immediate LAMBDA invocation", expected: "6" },
+  "lambda:Sheet1!C5": { classification: "oracle: LibreOffice 24.2 lacks ISOMITTED and immediate invocation", expected: "5" },
+  "lambda:Sheet1!C6": { classification: "oracle: LibreOffice 24.2 lacks ISOMITTED and immediate invocation", expected: "8" },
+  "lambda:Sheet1!C7": { classification: "oracle: LibreOffice 24.2 lacks LET", expected: "15" },
+  "lambda:Sheet1!C8": { classification: "oracle: LibreOffice 24.2 lacks LET", expected: "12" },
+  "lambda:Sheet1!C9": { classification: "oracle: LibreOffice 24.2 lacks MAP", expected: "30" },
+  "lambda:Sheet1!C10": { classification: "oracle: LibreOffice 24.2 lacks MAP", expected: "20" },
+  "lambda:Sheet1!C11": { classification: "oracle: LibreOffice 24.2 lacks REDUCE", expected: "10" },
+  "lambda:Sheet1!C12": { classification: "oracle: LibreOffice 24.2 lacks SCAN", expected: "23" },
+  "lambda:Sheet1!C13": { classification: "oracle: LibreOffice 24.2 lacks BYROW", expected: "10" },
+  "lambda:Sheet1!C14": { classification: "oracle: LibreOffice 24.2 lacks BYCOL", expected: "4" },
+  "lambda:Sheet1!C15": { classification: "oracle: LibreOffice 24.2 lacks MAKEARRAY", expected: "18" },
+  "lambda:Sheet1!C16": { classification: "oracle: LibreOffice 24.2 lacks LAMBDA cell values; Excel shows #CALC!", expected: "#CALC!" },
+  "lambda:Sheet1!C17": { classification: "oracle: LibreOffice 24.2 lacks MAP", expected: "#DIV/0!" },
+  "lambda:Sheet1!C18": { classification: "oracle: LibreOffice 24.2 lacks REDUCE", expected: "#DIV/0!" },
+  "lambda:Sheet1!C19": { classification: "oracle: LibreOffice 24.2 lacks MAP", expected: "30" },
+  "lambda:Sheet1!C20": { classification: "oracle: LibreOffice 24.2 lacks MAP", expected: "10" },
+  "lambda:Sheet1!C21": { classification: "oracle: LibreOffice 24.2 lacks MAP", expected: "#DIV/0!" },
+  "lambda:Sheet1!C22": { classification: "oracle: LibreOffice 24.2 lacks MAP", expected: "40" },
+  "lambda:Sheet1!C23": { classification: "oracle: LibreOffice 24.2 lacks SCAN", expected: "3" },
+  "lambda:Sheet1!C24": { classification: "oracle: LibreOffice 24.2 lacks SCAN", expected: "4" },
+  "lambda:Sheet1!C25": { classification: "oracle: LibreOffice 24.2 lacks SCAN", expected: "6" },
+  "lambda:Sheet1!C26": { classification: "oracle: LibreOffice 24.2 lacks SCAN", expected: "10" },
 };
 
 function valuesMatch(actual: CellValue, expected: CellValue): boolean {
@@ -1023,5 +1063,243 @@ describe("spec-derived volatile and reference-operator cases (Excel semantics)",
     expect(describeValue(wb.getValue("Sheet1", "D2"))).toBe('"y"');
     wb.setFormula("Sheet1", "D3", "INDEX((A1:A2,B1:B2),1,1)");
     expect(describeValue(wb.getValue("Sheet1", "D3"))).toBe("#VALUE!");
+  });
+});
+
+/**
+ * Spec-derived LET/LAMBDA cases. LibreOffice 24.2 implements none of
+ * LET, LAMBDA invocation, ISOMITTED, MAP, REDUCE, SCAN, BYROW, BYCOL,
+ * or MAKEARRAY (probed 2026-12-10: #NAME?/#VALUE! cached), so these
+ * cases assert documented Excel behavior directly (Microsoft LET,
+ * LAMBDA, and higher-order function documentation).
+ */
+describe("spec-derived LET/LAMBDA cases (Excel semantics)", () => {
+  function base(): Workbook {
+    const wb = new Workbook();
+    const sheet = wb.sheet("Sheet1");
+    sheet.setCell("A1", 3);
+    sheet.setCell("A2", 1);
+    sheet.setCell("A3", 2);
+    sheet.setCell("A4", 4);
+    sheet.setCell("B1", 10);
+    sheet.setCell("B2", 20);
+    sheet.setCell("B3", 30);
+    sheet.setCell("B4", 40);
+    return wb;
+  }
+
+  function val(wb: Workbook, address: string): string {
+    return describeValue(wb.getValue("Sheet1", address));
+  }
+
+  function column(wb: Workbook, anchor: string, rows: number): string[] {
+    const m = /^([A-Z]+)(\d+)$/.exec(anchor);
+    if (!m) throw new Error(`bad anchor ${anchor}`);
+    const r0 = Number.parseInt(m[2] ?? "1", 10);
+    const out: string[] = [];
+    for (let r = 0; r < rows; r += 1) {
+      out.push(describeValue(wb.getValue("Sheet1", `${m[1]}${r0 + r}`)));
+    }
+    return out;
+  }
+
+  it("LET binds sequentially; later bindings see earlier ones", () => {
+    const wb = base();
+    wb.setFormula("Sheet1", "D1", "LET(x,A1*2,y,x+1,y*3)");
+    expect(val(wb, "D1")).toBe("21");
+    wb.setFormula("Sheet1", "D2", "LET(x,5,x,x+1,x)");
+    expect(val(wb, "D2")).toBe("6");
+  });
+
+  it("LET evaluates bindings eagerly: an unused error binding propagates", () => {
+    const wb = base();
+    wb.setFormula("Sheet1", "D1", "LET(x,1/0,5)");
+    expect(val(wb, "D1")).toBe("#DIV/0!");
+    wb.setFormula("Sheet1", "D2", "LET(x,{1,2},5)");
+    expect(val(wb, "D2")).toBe("5");
+  });
+
+  it("LET rejects invalid names and wrong arity", () => {
+    const wb = base();
+    wb.setFormula("Sheet1", "D1", "LET(A1,5,A1)");
+    expect(val(wb, "D1")).toBe("#NAME?");
+    wb.setFormula("Sheet1", "D2", "LET(x,5)");
+    expect(val(wb, "D2")).toBe("#VALUE!");
+    wb.setFormula("Sheet1", "D3", "LET(1x,5,1x)");
+    expect(val(wb, "D3")).toBe("#NAME?");
+  });
+
+  it("LET names shadow defined names and functions", () => {
+    const wb = base();
+    wb.defineName("RATE", 100);
+    wb.setFormula("Sheet1", "D1", "LET(RATE,2,RATE+1)");
+    expect(val(wb, "D1")).toBe("3");
+    wb.setFormula("Sheet1", "D2", "RATE+1");
+    expect(val(wb, "D2")).toBe("101");
+    wb.setFormula("Sheet1", "D3", "LET(SUM,5,SUM+1)");
+    expect(val(wb, "D3")).toBe("6");
+  });
+
+  it("LAMBDA invokes immediately, through LET, and through cells", () => {
+    const wb = base();
+    wb.setFormula("Sheet1", "D1", "LAMBDA(x,x+1)(5)");
+    expect(val(wb, "D1")).toBe("6");
+    wb.setFormula("Sheet1", "D2", "LET(f,LAMBDA(x,x*3),f(4))");
+    expect(val(wb, "D2")).toBe("12");
+    wb.setFormula("Sheet1", "D3", "LAMBDA(x,x+10)");
+    expect(val(wb, "D3")).toBe("#CALC!");
+    wb.setFormula("Sheet1", "D4", "D3(5)");
+    expect(val(wb, "D4")).toBe("15");
+    wb.setFormula("Sheet1", "D5", "D3+1");
+    expect(val(wb, "D5")).toBe("#VALUE!");
+  });
+
+  it("optional parameters and ISOMITTED", () => {
+    const wb = base();
+    wb.setFormula("Sheet1", "D1", "LAMBDA(x,[y],IF(ISOMITTED(y),x,x+y))(5)");
+    expect(val(wb, "D1")).toBe("5");
+    wb.setFormula("Sheet1", "D2", "LAMBDA(x,[y],IF(ISOMITTED(y),x,x+y))(5,3)");
+    expect(val(wb, "D2")).toBe("8");
+    wb.setFormula("Sheet1", "D3", "LAMBDA(x,[y],y+1)(5)");
+    expect(val(wb, "D3")).toBe("1");
+    wb.setFormula("Sheet1", "D4", "ISOMITTED(5)");
+    expect(val(wb, "D4")).toBe("#VALUE!");
+    wb.setFormula("Sheet1", "D5", "LET(y,3,ISOMITTED(y))");
+    expect(val(wb, "D5")).toBe("#VALUE!");
+  });
+
+  it("wrong argument counts are #VALUE!; unknown calls are #NAME?", () => {
+    const wb = base();
+    wb.setFormula("Sheet1", "D1", "LAMBDA(x,y,x+y)(5)");
+    expect(val(wb, "D1")).toBe("#VALUE!");
+    wb.setFormula("Sheet1", "D2", "LAMBDA(x,x+1)(5,6)");
+    expect(val(wb, "D2")).toBe("#VALUE!");
+    wb.setFormula("Sheet1", "D3", "NOSUCHFN(5)");
+    expect(val(wb, "D3")).toBe("#NAME?");
+    wb.setFormula("Sheet1", "D4", "A1(5)");
+    expect(val(wb, "D4")).toBe("#VALUE!");
+  });
+
+  it("closures capture their defining environment", () => {
+    const wb = base();
+    wb.setFormula("Sheet1", "D1", "LET(a,10,LAMBDA(x,x+a))(5)");
+    expect(val(wb, "D1")).toBe("15");
+    wb.setFormula("Sheet1", "D2", "LET(mk,LAMBDA(n,LAMBDA(x,x+n)),LET(f,mk(100),f(1)))");
+    expect(val(wb, "D2")).toBe("101");
+    wb.setFormula(
+      "Sheet1",
+      "D3",
+      "LET(mk,LAMBDA(n,LAMBDA(x,x+n)),LET(f,mk(1),LET(g,mk(2),f(10)+g(10))))",
+    );
+    expect(val(wb, "D3")).toBe("23");
+  });
+
+  it("named lambdas recurse; the depth limit errors instead of crashing", () => {
+    const wb = base();
+    wb.defineLambda("FACTORIAL", "LAMBDA(n,IF(n<=1,1,n*FACTORIAL(n-1)))");
+    wb.setFormula("Sheet1", "D1", "FACTORIAL(6)");
+    expect(val(wb, "D1")).toBe("720");
+    wb.defineLambda("CD", "LAMBDA(n,IF(n<=0,0,CD(n-1)+1))");
+    wb.setFormula("Sheet1", "D2", "CD(200)");
+    expect(val(wb, "D2")).toBe("200");
+    wb.setFormula("Sheet1", "D3", "CD(100000)");
+    expect(val(wb, "D3")).toBe("#CALC!");
+  });
+
+  it("MAP broadcasts, mismatched arity is #VALUE!, errors stay per-element", () => {
+    const wb = base();
+    wb.setFormula("Sheet1", "D1", "MAP(A1:A4,LAMBDA(x,x*x))");
+    expect(column(wb, "D1", 4)).toEqual(["9", "1", "4", "16"]);
+    wb.setFormula("Sheet1", "F1", "SUM(MAP(A1:A4,B1:B4,LAMBDA(x,y,x+y)))");
+    expect(val(wb, "F1")).toBe("110");
+    wb.setFormula("Sheet1", "F2", "MAP(A1:A4,LAMBDA(x,y,x+y))");
+    expect(val(wb, "F2")).toBe("#VALUE!");
+    wb.setFormula("Sheet1", "H1", "MAP(A1:A4,LAMBDA(x,IF(x=2,1/0,x*10)))");
+    expect(column(wb, "H1", 4)).toEqual(["30", "10", "#DIV/0!", "40"]);
+    wb.setFormula("Sheet1", "J1", "MAP(A1:A4,LAMBDA(x,LAMBDA(y,x+y)))");
+    expect(column(wb, "J1", 4)).toEqual(["#CALC!", "#CALC!", "#CALC!", "#CALC!"]);
+  });
+
+  it("REDUCE folds; array accumulators spill; errors can be recovered", () => {
+    const wb = base();
+    wb.setFormula("Sheet1", "D1", "REDUCE(0,A1:A4,LAMBDA(a,v,a+v))");
+    expect(val(wb, "D1")).toBe("10");
+    wb.setFormula("Sheet1", "D2", "REDUCE(0,A1:A4,LAMBDA(a,v,IF(v=2,1/0,a+v)))");
+    expect(val(wb, "D2")).toBe("#DIV/0!");
+    wb.setFormula("Sheet1", "D3", "REDUCE(0,A1:A4,LAMBDA(a,v,IFERROR(IF(v=2,1/0,a+v),a)))");
+    expect(val(wb, "D3")).toBe("8");
+    wb.setFormula("Sheet1", "F1", "REDUCE(0,A1:A2,LAMBDA(a,v,HSTACK(a,v)))");
+    expect(val(wb, "F1")).toBe("0");
+    expect(val(wb, "G1")).toBe("3");
+    expect(val(wb, "H1")).toBe("1");
+  });
+
+  it("SCAN spills running folds and stacks array accumulators", () => {
+    const wb = base();
+    wb.setFormula("Sheet1", "D1", "SCAN(0,A1:A4,LAMBDA(a,v,a+v))");
+    expect(column(wb, "D1", 4)).toEqual(["3", "4", "6", "10"]);
+    wb.setFormula("Sheet1", "F1", "SCAN(0,A1:A2,LAMBDA(a,v,HSTACK(a,v)))");
+    expect(val(wb, "F1")).toBe("0");
+    expect(val(wb, "G1")).toBe("3");
+    expect(val(wb, "F2")).toBe("0");
+    expect(val(wb, "G2")).toBe("3");
+    expect(val(wb, "H2")).toBe("1");
+  });
+
+  it("BYROW and BYCOL pass rows/columns; array results are #VALUE!", () => {
+    const wb = base();
+    wb.setFormula("Sheet1", "D1", "BYROW(A1:B4,LAMBDA(r,SUM(r)))");
+    expect(column(wb, "D1", 4)).toEqual(["13", "21", "32", "44"]);
+    wb.setFormula("Sheet1", "F1", "BYCOL(A1:B4,LAMBDA(c,MAX(c)))");
+    expect(val(wb, "F1")).toBe("4");
+    expect(val(wb, "G1")).toBe("40");
+    wb.setFormula("Sheet1", "F2", "BYROW(A1:A4,LAMBDA(r,r))");
+    expect(column(wb, "F2", 4)).toEqual(["3", "1", "2", "4"]);
+    wb.setFormula("Sheet1", "H1", "BYROW(A1:B4,LAMBDA(r,r))");
+    expect(column(wb, "H1", 4)).toEqual(["#VALUE!", "#VALUE!", "#VALUE!", "#VALUE!"]);
+  });
+
+  it("MAKEARRAY uses 1-based indices and the shared cell cap", () => {
+    const wb = base();
+    wb.setFormula("Sheet1", "D1", "MAKEARRAY(2,3,LAMBDA(r,c,r*c))");
+    expect(val(wb, "D1")).toBe("1");
+    expect(val(wb, "E1")).toBe("2");
+    expect(val(wb, "F1")).toBe("3");
+    expect(val(wb, "D2")).toBe("2");
+    expect(val(wb, "F2")).toBe("6");
+    wb.setFormula("Sheet1", "D4", "MAKEARRAY(0,3,LAMBDA(r,c,r*c))");
+    expect(val(wb, "D4")).toBe("#VALUE!");
+    wb.setFormula("Sheet1", "D5", "MAKEARRAY(4000,3000,LAMBDA(r,c,r*c))");
+    expect(val(wb, "D5")).toBe("#VALUE!");
+  });
+
+  it("precedents flow through LET bindings and named-lambda bodies", () => {
+    const wb = base();
+    wb.setFormula("Sheet1", "D1", "LET(v,A1*2,v+1)");
+    expect(val(wb, "D1")).toBe("7");
+    wb.setCell("Sheet1", "A1", 10);
+    expect(val(wb, "D1")).toBe("21");
+    wb.defineLambda("ADDB", "LAMBDA(x,x+B1)");
+    wb.setFormula("Sheet1", "D2", "ADDB(1)");
+    expect(val(wb, "D2")).toBe("11");
+    wb.setCell("Sheet1", "B1", 20);
+    expect(val(wb, "D2")).toBe("21");
+  });
+
+  it("volatile lambda bodies make callers volatile-affected", () => {
+    let calls = 0;
+    const wb = new Workbook({
+      random: () => {
+        calls += 1;
+        return 0.5;
+      },
+    });
+    wb.defineLambda("R", "LAMBDA(x,x+RAND())");
+    wb.setFormula("Sheet1", "A1", "R(1)");
+    expect(val(wb, "A1")).toBe("1.5");
+    expect(calls).toBe(1);
+    wb.setCell("Sheet1", "Z9", 1);
+    expect(val(wb, "A1")).toBe("1.5");
+    expect(calls).toBe(2);
   });
 });
