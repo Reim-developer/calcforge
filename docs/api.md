@@ -221,8 +221,9 @@ limitations are specified in [xlsx.md](xlsx.md).
 | [xlsx.md](xlsx.md)                         | XLSX reader and writer                               |
 | [performance.md](performance.md)           | Benchmark workloads and guarantees                   |
 
-Runnable examples are in [examples/](../examples/); each example
-asserts its expected output and runs in the test suite.
+Runnable examples are in [examples/](../examples/); each example is a
+standalone program that prints its results, and the test suite executes
+every example and asserts its output.
 
 ## 8. API stability
 

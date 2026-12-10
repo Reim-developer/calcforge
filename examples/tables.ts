@@ -3,12 +3,9 @@
  * Copyright 2026 Scheherazade
  * SPDX-License-Identifier: Apache-2.0
  */
-/**
- * Excel Tables and structured references: defining a table, reading
- * columns with Table[Column], this-row references, totals-row
- * aggregation, and appending rows.
- */
-import assert from "node:assert/strict";
+// Example: Excel Tables and structured references - defining a
+// table, reading columns with Table[Column], this-row references,
+// totals-row aggregation, and appending rows.
 import { Workbook } from "calcforge";
 
 const wb = new Workbook();
@@ -34,27 +31,25 @@ const info = wb.addTable("Sheet1", "Sales", "A1:C5", {
     { name: "Price", totalsFunction: "average" },
   ],
 });
-assert.equal(info.ref, "A1:C5");
+console.log(`Table ref: ${info.ref}`); // A1:C5
 
 // The totals row computes from the data body.
-assert.deepEqual(s.getValue("B5"), { kind: "number", value: 12 });
-assert.deepEqual(s.getValue("C5"), { kind: "number", value: 20 });
+console.log(`Totals Qty (sum): ${s.getNumber("B5")}`); // 12
+console.log(`Totals Price (average): ${s.getNumber("C5")}`); // 20
 
 // Structured references read whole columns and column ranges.
 s.setFormula("E1", "=SUM(Sales[Qty])");
-assert.deepEqual(s.getValue("E1"), { kind: "number", value: 12 });
+console.log(`SUM(Sales[Qty]): ${s.getNumber("E1")}`); // 12
 s.setFormula("E2", "=SUM(Sales[[#Data],[Qty]:[Price]])");
-assert.deepEqual(s.getValue("E2"), { kind: "number", value: 72 });
+console.log(`SUM(Sales[[#Data],[Qty]:[Price]]): ${s.getNumber("E2")}`); // 72
 
 // This-row references resolve against the formula cell's row.
 s.setFormula("D3", "=Sales[@Qty]*Sales[@Price]");
-assert.deepEqual(s.getValue("D3"), { kind: "number", value: 80 });
+console.log(`Pear revenue (this row): ${s.getNumber("D3")}`); // 80
 
 // Appending a row grows the table and moves the totals row down.
 const row = wb.appendTableRow("Sales", ["plum", 7, 40]);
-assert.equal(row, 5);
-assert.equal(wb.getTable("Sales")?.ref, "A1:C6");
-assert.deepEqual(s.getValue("B6"), { kind: "number", value: 19 });
-assert.deepEqual(s.getValue("E1"), { kind: "number", value: 19 });
-
-console.log("tables example OK");
+console.log(`Appended at row: ${row}`); // 5
+console.log(`Table ref after append: ${wb.getTable("Sales")?.ref}`); // A1:C6
+console.log(`Totals Qty after append: ${s.getNumber("B6")}`); // 19
+console.log(`SUM(Sales[Qty]) after append: ${s.getNumber("E1")}`); // 19

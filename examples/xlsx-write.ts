@@ -3,12 +3,9 @@
  * Copyright 2026 Scheherazade
  * SPDX-License-Identifier: Apache-2.0
  */
-/**
- * Writing XLSX files: serialize a workbook with workbookToXlsx and
- * read it back with workbookFromXlsx, preserving formulas, values,
- * number formats, and tables.
- */
-import assert from "node:assert/strict";
+// Example: writing XLSX files - serialize a workbook with
+// workbookToXlsx and read it back with workbookFromXlsx,
+// preserving formulas, values, number formats, and tables.
 import { Workbook, dateToSerial, workbookFromXlsx, workbookToXlsx } from "calcforge";
 
 const wb = new Workbook();
@@ -28,16 +25,16 @@ s.setCell("A6", dateToSerial(new Date(Date.UTC(2026, 0, 15))));
 s.setNumberFormat("A6", "yyyy-mm-dd");
 
 const bytes = workbookToXlsx(wb);
-assert.ok(bytes.length > 0);
+console.log(`XLSX size: ${bytes.length} bytes`); // a few KB
 
 const restored = workbookFromXlsx(bytes);
 const r = restored.sheet("Sheet1");
-assert.deepEqual(r.getValue("D1"), { kind: "number", value: 7 });
-assert.deepEqual(r.getValue("B4"), { kind: "number", value: 7 });
-assert.equal(r.getNumberFormat("A6"), "yyyy-mm-dd");
-assert.equal(restored.getTable("Sales")?.ref, "A1:B4");
+console.log(`SUM(Sales[Qty]) after round-trip: ${r.getNumber("D1")}`); // 7
+console.log(`Totals row after round-trip: ${r.getNumber("B4")}`); // 7
+console.log(`Number format after round-trip: ${r.getNumberFormat("A6")}`); // yyyy-mm-dd
+console.log(`Table ref after round-trip: ${restored.getTable("Sales")?.ref}`); // A1:B4
 
 // Output is reproducible: identical workbooks give identical bytes.
-assert.deepEqual(workbookToXlsx(wb), bytes);
-
-console.log("xlsx-write example OK");
+const again = workbookToXlsx(wb);
+const identical = again.length === bytes.length && again.every((byte, i) => byte === bytes[i]);
+console.log(`Byte-identical rewrite: ${identical}`); // true
