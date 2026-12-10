@@ -320,14 +320,27 @@ export class Recalculator {
     // converge because a re-evaluation reads the now-materialized
     // spill. A spill feedback loop (an anchor whose spill feeds
     // its own precedents) never converges: after the round cap
-    // the still-dirty records are cycles.
-    let value = this.evaluateBatch(rec);
+    // the still-dirty records are cycles. The cap bounds
+    // pathological dynamic spill chains (through INDIRECT) whose
+    // feedback depth exceeds it; static spill edges order in the
+    // first batch and converge in a few rounds.
+    this.evaluateBatch(rec);
     const seen = new Map<string, CellRecord>();
     const collect = (): void => {
       for (const r of this.lastOrder) seen.set(cellKey(r.sheet, r.row, r.col), r);
     };
     collect();
-    for (let round = 0; round < 1000; round += 1) {
+    this.settleRounds(seen, collect);
+    return rec.cached;
+  }
+
+  /**
+   * Re-run evaluation rounds over a settled batch until every
+   * record in it is clean (see evaluateRecord for the
+   * convergence argument and the round-cap cycle resolution).
+   */
+  private settleRounds(seen: Map<string, CellRecord>, collect: () => void): void {
+    for (let round = 0; round < 64; round += 1) {
       // Dirty records that can still affect this evaluation:
       // records from the batch itself, plus array-capable
       // anchors dirtied mid-batch whose spills may cover
@@ -373,9 +386,7 @@ export class Recalculator {
         this.evaluateBatch(r);
         collect();
       }
-      value = rec.cached;
     }
-    return value;
   }
 
   /** Evaluate batch records in order up to and including an index. */
@@ -391,18 +402,33 @@ export class Recalculator {
 
   /** Order and evaluate a record's precedent closure iteratively. */
   private evaluateBatch(rec: CellRecord): CellValue {
+    this.evaluateBatchRoots([rec]);
+    return rec.cached;
+  }
+
+  /**
+   * Order and evaluate the precedent closures of several roots
+   * in one batch. recalculate() roots the batch at every dirty
+   * record so a long dependency chain evaluates in a single
+   * batch (one anchor snapshot, one SCC pass) instead of one
+   * batch per record.
+   */
+  private evaluateBatchRoots(roots: readonly CellRecord[]): void {
     const outermost = this.batch === undefined;
     if (outermost) {
       this.batch = { order: [], index: new Map(), pointer: 0, anchorCache: new Map() };
     }
     const batch = this.batch;
-    if (!batch) return rec.cached;
+    if (!batch) return;
     // Post-order over the precedent closure. Back-edges (cycle
-    // edges) are ignored for ordering; cycle detection happens
-    // dynamically when evaluation actually traverses them.
+    // edges) are ignored for ordering; cycle membership is
+    // computed from the precedent graph in markStaticCycles.
     const order: CellRecord[] = [];
     const state = new Map<string, "visiting" | "done">();
-    const stack: { rec: CellRecord; expanded: boolean }[] = [{ rec, expanded: false }];
+    const stack: { rec: CellRecord; expanded: boolean }[] = roots
+      .slice()
+      .reverse()
+      .map((rec) => ({ rec, expanded: false }));
     while (stack.length > 0) {
       const item = stack.pop();
       if (!item) break;
@@ -429,20 +455,26 @@ export class Recalculator {
     }
     this.markStaticCycles(order);
     try {
-      const idx = batch.index.get(cellKey(rec.sheet, rec.row, rec.col));
-      if (idx !== undefined) this.runBatchTo(idx);
       if (outermost) {
         // Drain any records appended by batch extensions.
         while (batch.pointer < batch.order.length) {
           this.runBatchTo(batch.order.length - 1);
         }
+      } else {
+        for (const root of roots) {
+          const idx = batch.index.get(cellKey(root.sheet, root.row, root.col));
+          if (idx !== undefined) this.runBatchTo(idx);
+        }
       }
-      return rec.cached;
     } catch (error) {
       if (error instanceof RangeError && outermost) {
-        rec.cached = CALC_ERR;
-        rec.dirty = false;
-        return CALC_ERR;
+        for (const root of roots) {
+          if (root.dirty) {
+            root.cached = CALC_ERR;
+            root.dirty = false;
+          }
+        }
+        return;
       }
       throw error;
     } finally {
@@ -885,17 +917,23 @@ export class Recalculator {
   recalculate(): void {
     this.graph.dirtyAnchorsPending = true;
     this.graph.dirtyVolatileAffected();
-    // Spill claims during a pass can dirty records already passed;
-    // repeat until a pass finds nothing dirty.
+    // One batch per pass over every dirty record: spill claims
+    // during a pass can dirty records already passed, so repeat
+    // until a pass finds nothing dirty. Rounds inside the pass
+    // settle spill feedback (with the round-cap cycle
+    // resolution) before the next pass re-collects.
     for (let pass = 0; pass < 100; pass += 1) {
-      let anyDirty = false;
-      for (const rec of this.store.allRecords()) {
-        if (rec.ast !== undefined && rec.dirty) {
-          anyDirty = true;
-          this.evaluateRecord(rec);
-        }
-      }
-      if (!anyDirty) break;
+      const roots = [...this.store.allRecords()].filter(
+        (rec) => rec.ast !== undefined && rec.dirty,
+      );
+      if (roots.length === 0) break;
+      this.evaluateBatchRoots(roots);
+      const seen = new Map<string, CellRecord>();
+      const collect = (): void => {
+        for (const r of this.lastOrder) seen.set(cellKey(r.sheet, r.row, r.col), r);
+      };
+      collect();
+      this.settleRounds(seen, collect);
     }
   }
 
