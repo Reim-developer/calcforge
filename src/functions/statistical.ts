@@ -164,6 +164,7 @@ function resizedSumCells(
       ref.startRow + input.shape.rows - 1,
       ref.startCol + input.shape.cols - 1,
     );
+    if (rect.kind !== "range") return rect.kind === "lambda" ? VALUE_ERR : rect;
     return rangeCells(rect);
   }
   const evaluated = ctx.evaluate(node);
@@ -258,7 +259,14 @@ export const statisticalFunctions: FunctionDef[] = [
             for (let c = ref.startCol; c <= ref.endCol; c += 1) {
               const formula = ctx.formulaAt(ref.sheet, r, c);
               if (formula !== undefined && /^\s*SUBTOTAL\s*\(/i.test(formula)) continue;
-              values.push(ctx.readRange(ref.sheet, r, c, r, c).values[0] ?? EMPTY);
+              const cell = ctx.readRange(ref.sheet, r, c, r, c);
+              values.push(
+                cell.kind === "range"
+                  ? (cell.values[0] ?? EMPTY)
+                  : cell.kind === "lambda"
+                    ? VALUE_ERR
+                    : cell,
+              );
             }
           }
         } else {

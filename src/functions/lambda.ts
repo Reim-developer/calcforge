@@ -25,15 +25,13 @@ import {
   NAME_ERR,
   num,
   SPILL_ERR,
+  MAX_MATERIALIZED_CELLS,
   VALUE_ERR,
   type CellValue,
   type EvalValue,
   type RangeValue,
 } from "@/engine/types";
 import { defineLazyFunction, type EvalContext, type FunctionDef } from "@/functions/registry";
-
-/** Largest array the higher-order functions will materialize. */
-const MAX_ARRAY_CELLS = 8_388_608;
 
 /** Excel's LAMBDA parameter limit. */
 const MAX_LAMBDA_PARAMS = 253;
@@ -179,7 +177,7 @@ const mapFn = defineLazyFunction({
     }
     if (!lambdaAccepts(lambda, arrays.length)) return VALUE_ERR;
     const { rows, cols } = broadcastShape(arrays);
-    if (rows * cols > MAX_ARRAY_CELLS) return SPILL_ERR;
+    if (rows * cols > MAX_MATERIALIZED_CELLS) return SPILL_ERR;
     const values: CellValue[] = [];
     for (let r = 0; r < rows; r += 1) {
       for (let c = 0; c < cols; c += 1) {
@@ -245,7 +243,7 @@ const scanFn = defineLazyFunction({
     );
     const cols = Math.max(...blocks.map((b) => b.cols));
     const totalRows = blocks.reduce((sum, b) => sum + b.rows, 0);
-    if (totalRows * cols > MAX_ARRAY_CELLS) return SPILL_ERR;
+    if (totalRows * cols > MAX_MATERIALIZED_CELLS) return SPILL_ERR;
     const values: CellValue[] = [];
     for (const block of blocks) {
       for (let r = 0; r < block.rows; r += 1) {
@@ -337,7 +335,7 @@ const makeArrayFn = defineLazyFunction({
     if (typeof rows !== "number") return rows;
     const cols = dimensionArg(ctx, args[1]);
     if (typeof cols !== "number") return cols;
-    if (rows < 1 || cols < 1 || rows * cols > MAX_ARRAY_CELLS) return VALUE_ERR;
+    if (rows < 1 || cols < 1 || rows * cols > MAX_MATERIALIZED_CELLS) return VALUE_ERR;
     const lambda = lambdaArg(ctx, args[2]);
     if (lambda.kind !== "lambda") return lambda;
     if (!lambdaAccepts(lambda, 2)) return VALUE_ERR;

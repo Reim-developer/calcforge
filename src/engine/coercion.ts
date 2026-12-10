@@ -23,6 +23,7 @@ import {
   NUM_ERR,
   num,
   str,
+  MAX_STRING_LENGTH,
   VALUE_ERR,
   type CellValue,
   type EvalValue,
@@ -242,7 +243,10 @@ export function concatValues(a: CellValue, b: CellValue): CellValue {
   if (ta.kind === "error") return ta;
   const tb = toText(b);
   if (tb.kind === "error") return tb;
-  return str((ta as { value: string }).value + (tb as { value: string }).value);
+  const left = (ta as { value: string }).value;
+  const right = (tb as { value: string }).value;
+  if (left.length + right.length > MAX_STRING_LENGTH) return VALUE_ERR;
+  return str(left + right);
 }
 
 /** Comparison operators over the {@link compareValues} ordering. */

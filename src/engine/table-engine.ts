@@ -41,7 +41,8 @@ import {
   VALUE_ERR,
   type CellInput,
   type CellValue,
-  type RangeValue,
+  isRange,
+  type EvalValue,
 } from "@/engine/types";
 
 /** Workbook operations the table engine drives. */
@@ -54,7 +55,7 @@ export interface TableHost {
     startCol: number,
     endRow: number,
     endCol: number,
-  ): RangeValue;
+  ): EvalValue;
   setCell(sheet: string, address: string, value: CellInput): void;
   setFormula(sheet: string, address: string, formula: string): void;
 }
@@ -328,6 +329,7 @@ export class TableEngine {
         : err("#DIV/0!");
     }
     const range = this.host.readRangeValues(t.sheet, start, col, end, col);
+    if (!isRange(range)) return range.kind === "lambda" ? VALUE_ERR : range;
     if (fn === "count") {
       return num(range.values.filter((v) => v.kind !== "empty").length);
     }

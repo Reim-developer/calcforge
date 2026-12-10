@@ -35,12 +35,14 @@ import {
   EMPTY,
   err,
   makeRange,
+  MAX_MATERIALIZED_CELLS,
+  MAX_STRING_LENGTH,
   NAME_ERR,
   num,
   REF_ERR,
+  VALUE_ERR,
   type CellValue,
   type EvalValue,
-  type RangeValue,
 } from "@/engine/types";
 
 /** Table state the read path consults (owned by the table engine). */
@@ -179,9 +181,10 @@ export class Recalculator {
     startCol: number,
     endRow: number,
     endCol: number,
-  ): RangeValue {
+  ): EvalValue {
     const rows = endRow - startRow + 1;
     const cols = endCol - startCol + 1;
+    if (rows * cols > MAX_MATERIALIZED_CELLS) return VALUE_ERR;
     const sheetMap = this.store.sheetMap(sheet);
     if (!sheetMap) {
       return makeRange(
@@ -522,6 +525,11 @@ export class Recalculator {
       // cell displays 0). Range reads keep emptiness; only the
       // stored formula result materializes.
       if (value.kind === "empty") value = num(0);
+      // A formula result longer than the cell text limit fails
+      // with #VALUE! instead of storing an unbounded string.
+      if (value.kind === "string" && value.value.length > MAX_STRING_LENGTH) {
+        value = VALUE_ERR;
+      }
       rec.cached = value;
       rec.dirty = false;
       this.spills.dirtyRectDependents(rec, [oldRect]);

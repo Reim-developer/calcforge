@@ -94,14 +94,14 @@ export interface EvalContext {
         readonly endCol: number;
       }
     | undefined;
-  /** Read a rectangular block of values from a sheet. */
+  /** Read a rectangular block of values from a sheet (#VALUE! beyond the materialization cap). */
   readonly readRange: (
     sheet: string,
     startRow: number,
     startCol: number,
     endRow: number,
     endCol: number,
-  ) => RangeValue;
+  ) => EvalValue;
   /** Formula text at a cell, if it holds one (SUBTOTAL nesting rule). */
   readonly formulaAt: (sheet: string, row: number, col: number) => string | undefined;
   /**

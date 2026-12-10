@@ -35,6 +35,7 @@ import {
   CYCLE_ERR,
   EMPTY,
   makeRange,
+  MAX_MATERIALIZED_CELLS,
   NAME_ERR,
   num,
   REF_ERR,
@@ -71,6 +72,7 @@ export interface WorkbookReader extends ReferenceReader {
   /**
    * Read a rectangular range. Implementations may exploit sparsity:
    * cells without records are empty unless a spill covers them.
+   * A range beyond the materialization cap reads as #VALUE!.
    */
   readRangeValues(
     sheet: string,
@@ -78,7 +80,7 @@ export interface WorkbookReader extends ReferenceReader {
     startCol: number,
     endRow: number,
     endCol: number,
-  ): RangeValue;
+  ): EvalValue;
 }
 
 /**
@@ -389,7 +391,7 @@ export class Evaluator {
     return this.resolver.indirectTarget(args, ctx);
   }
 
-  readRange(sheet: string, sr: number, sc: number, er: number, ec: number): RangeValue {
+  readRange(sheet: string, sr: number, sc: number, er: number, ec: number): EvalValue {
     return this.reader.readRangeValues(sheet, sr, sc, er, ec);
   }
 
@@ -419,13 +421,15 @@ export class Evaluator {
         // Stack the per-sheet rectangles sheet-major: rows are
         // span.length * rectRows. Aggregate functions iterate every
         // value, matching Excel 3D semantics.
+        const rectRows = r.endRow - r.startRow + 1;
+        const rectCols = r.endCol - r.startCol + 1;
+        if (span.length * rectRows * rectCols > MAX_MATERIALIZED_CELLS) return VALUE_ERR;
         const values: CellValue[] = [];
         for (const sheet of span) {
           const part = this.readRange(sheet, r.startRow, r.startCol, r.endRow, r.endCol);
+          if (part.kind !== "range") return part.kind === "lambda" ? VALUE_ERR : part;
           for (const v of part.values) values.push(v);
         }
-        const rectRows = r.endRow - r.startRow + 1;
-        const rectCols = r.endCol - r.startCol + 1;
         return makeRange(span.length * rectRows, rectCols, values, r.startRow, r.startCol);
       }
       case "spillref": {
@@ -470,6 +474,7 @@ export class Evaluator {
       case "array": {
         const rows = node.rows.length;
         const cols = Math.max(0, ...node.rows.map((r) => r.length));
+        if (rows * cols > MAX_MATERIALIZED_CELLS) return VALUE_ERR;
         const values: CellValue[] = [];
         for (const rowNodes of node.rows) {
           for (let c = 0; c < cols; c += 1) {
@@ -627,6 +632,8 @@ function stackBlocks(blocks: readonly RangeValue[]): EvalValue {
   if (!first) return VALUE_ERR;
   if (blocks.length === 1) return first;
   const cols = Math.max(...blocks.map((b) => b.cols));
+  const totalRows = blocks.reduce((sum, b) => sum + b.rows, 0);
+  if (totalRows * cols > MAX_MATERIALIZED_CELLS) return VALUE_ERR;
   const values: CellValue[] = [];
   const areas: RangeArea[] = [];
   for (const block of blocks) {

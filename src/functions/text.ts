@@ -7,6 +7,8 @@ import { parseNumberText, scalarize, toBoolean, toNumber, toText } from "@/engin
 import {
   EMPTY,
   makeRange,
+  MAX_MATERIALIZED_CELLS,
+  MAX_STRING_LENGTH,
   NA_ERR,
   num,
   str,
@@ -285,6 +287,7 @@ export const textFunctions: FunctionDef[] = [
           if (a.kind === "lambda") return VALUE_ERR;
           out += textOf(a);
         }
+        if (out.length > MAX_STRING_LENGTH) return VALUE_ERR;
       }
       return str(out);
     },
@@ -298,6 +301,7 @@ export const textFunctions: FunctionDef[] = [
       for (const a of args) {
         if (a.kind === "error") return a;
         out += textOf(a);
+        if (out.length > MAX_STRING_LENGTH) return VALUE_ERR;
       }
       return str(out);
     },
@@ -308,12 +312,15 @@ export const textFunctions: FunctionDef[] = [
     variadic: "any",
     impl: (_c, delim, ignoreEmpty, ...args) => {
       const parts: string[] = [];
+      let total = 0;
       for (const a of args) {
         const values = a.kind === "range" ? a.values : [a.kind === "lambda" ? VALUE_ERR : a];
         for (const v of values) {
           if (v.kind === "error") return v;
           const t = textOf(v);
           if (ignoreEmpty && (v.kind === "empty" || t === "")) continue;
+          total += t.length + delim.length;
+          if (total > MAX_STRING_LENGTH) return VALUE_ERR;
           parts.push(t);
         }
       }
@@ -534,6 +541,7 @@ export const textFunctions: FunctionDef[] = [
         );
         width = Math.max(width, grid[0]?.length ?? 1);
         grids.push(...grid);
+        if (grids.length * width > MAX_MATERIALIZED_CELLS) return VALUE_ERR;
       }
       const values: CellValue[] = [];
       for (const row of grids) {

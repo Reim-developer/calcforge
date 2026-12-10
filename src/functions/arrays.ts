@@ -17,15 +17,13 @@ import {
   NA_ERR,
   num,
   SPILL_ERR,
+  MAX_MATERIALIZED_CELLS,
   VALUE_ERR,
   type CellValue,
   type EvalValue,
   type RangeValue,
 } from "@/engine/types";
 import { defineArrayFunction, type EvalContext, type FunctionDef } from "@/functions/registry";
-
-/** Largest array SEQUENCE/RANDARRAY will materialize. */
-const MAX_ARRAY_CELLS = 8_388_608;
 
 function at(range: RangeValue, r: number, c: number): CellValue {
   return range.values[r * range.cols + c] ?? EMPTY;
@@ -367,7 +365,7 @@ export const arrayFunctions: FunctionDef[] = [
       const r = Math.trunc(rows);
       const c = Math.trunc(cols);
       if (!Number.isFinite(r) || !Number.isFinite(c) || r < 1 || c < 1) return VALUE_ERR;
-      if (r * c > MAX_ARRAY_CELLS) return SPILL_ERR;
+      if (r * c > MAX_MATERIALIZED_CELLS) return SPILL_ERR;
       const values: CellValue[] = [];
       for (let i = 0; i < r * c; i += 1) values.push(num(start + i * step));
       return makeRange(r, c, values, ctx.originRow, ctx.originCol);
@@ -393,7 +391,7 @@ export const arrayFunctions: FunctionDef[] = [
       const c = Math.trunc(cols);
       if (!Number.isFinite(r) || !Number.isFinite(c) || r < 1 || c < 1) return VALUE_ERR;
       if (min > max) return VALUE_ERR;
-      if (r * c > MAX_ARRAY_CELLS) return SPILL_ERR;
+      if (r * c > MAX_MATERIALIZED_CELLS) return SPILL_ERR;
       const lo = integer ? Math.floor(min) : min;
       const hi = integer ? Math.floor(max) : max;
       if (integer && hi < lo) return VALUE_ERR;

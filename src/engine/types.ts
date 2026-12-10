@@ -38,6 +38,19 @@ export type CellValue =
   | { readonly kind: "boolean"; readonly value: boolean }
   | { readonly kind: "error"; readonly code: ErrorCode };
 
+/**
+ * Largest number of cells one evaluation may materialize as a
+ * dense range or array. Reads and constructions beyond the cap
+ * fail with #VALUE! instead of allocating unbounded memory.
+ */
+export const MAX_MATERIALIZED_CELLS = 8_388_608;
+
+/**
+ * Largest string a formula result may hold (Excel's cell text
+ * limit). Concatenation beyond the cap fails with #VALUE!.
+ */
+export const MAX_STRING_LENGTH = 32_767;
+
 export const EMPTY: CellValue = { kind: "empty" };
 
 export const num = (value: number): CellValue => ({ kind: "number", value });

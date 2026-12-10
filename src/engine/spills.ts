@@ -28,9 +28,11 @@ import {
   CYCLE_ERR,
   EMPTY,
   makeRange,
+  MAX_STRING_LENGTH,
   num,
   REF_ERR,
   SPILL_ERR,
+  VALUE_ERR,
   type CellValue,
   type EvalValue,
 } from "@/engine/types";
@@ -259,7 +261,11 @@ export class SpillManager implements SpillWatchProvider {
       this.dirtyRectDependents(rec, [oldRect]);
       return SPILL_ERR;
     }
-    const values = result.values.map((v) => (v.kind === "empty" ? num(0) : v));
+    const values = result.values.map((v) => {
+      if (v.kind === "empty") return num(0);
+      if (v.kind === "string" && v.value.length > MAX_STRING_LENGTH) return VALUE_ERR;
+      return v;
+    });
     rec.spill = { rows: result.rows, cols: result.cols, values };
     this.claimSpillCells(rec, attempt);
     const value = values[0] ?? EMPTY;
