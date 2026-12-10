@@ -35,7 +35,7 @@ import {
 } from "@/parser/address";
 import { collectPrecedents, type StructuredSpecifier } from "@/parser/ast";
 import { CellStore, effectivePrecedents, type CellRecord } from "@/engine/cell-store";
-import { DependencyGraph } from "@/engine/dependency-graph";
+import { DependencyGraph, type NamedLambdaInfo } from "@/engine/dependency-graph";
 import { Recalculator } from "@/engine/recalc";
 import { Sheet } from "@/engine/sheet";
 import { SpillManager } from "@/engine/spills";
@@ -169,6 +169,7 @@ export class Workbook implements WorkbookReader {
         },
       },
       this.volatileRecalc,
+      (name) => this.namedLambdaInfo(name),
     );
     this.tablesEngine = new TableEngine(this.store, this.layout, this.graph, {
       addSheet: (name) => {
@@ -250,10 +251,41 @@ export class Workbook implements WorkbookReader {
   // --- defined names ------------------------------------------------------
 
   defineName(name: string, value: CellInput | EvalValue): void {
-    this.definedNames.set(
-      name.toUpperCase(),
+    this.storeDefinedName(
+      name,
       typeof value === "object" && value !== null && "kind" in value ? value : toCellValue(value),
     );
+  }
+
+  /**
+   * Define a name holding a lambda, from LAMBDA formula text (with
+   * or without a leading "="), for example
+   * `defineLambda("FACT", "LAMBDA(n,IF(n<=1,1,n*FACT(n-1)))")`.
+   * The lambda may call itself by name (recursion). Formulas then
+   * invoke it as `FACT(5)`.
+   *
+   * @throws Error when the formula does not evaluate to a lambda.
+   */
+  defineLambda(name: string, formula: string): void {
+    const body = formula.startsWith("=") ? formula.slice(1) : formula;
+    const sheet = this.store.sheetNames()[0] ?? "Sheet1";
+    let ast;
+    try {
+      ast = parseFormula(body);
+    } catch {
+      throw new Error(`defineLambda: unparseable formula for ${name}`);
+    }
+    const ctx = this.evaluator.makeContext(sheet, 1, 1, this.nowFn, this.randomFn);
+    const value = this.evaluator.evaluate(ast, ctx);
+    if (value.kind !== "lambda") {
+      throw new Error(`defineLambda: formula for ${name} does not evaluate to a lambda`);
+    }
+    this.storeDefinedName(name, { ...value, source: body });
+  }
+
+  private storeDefinedName(name: string, value: EvalValue): void {
+    this.definedNames.set(name.toUpperCase(), value);
+    if (value.kind === "lambda" && value.volatileBody) this.graph.noteVolatile();
     // Formulas referencing the name (statically or through INDIRECT)
     // re-evaluate against the new value.
     const upper = name.toUpperCase();
@@ -264,7 +296,22 @@ export class Workbook implements WorkbookReader {
         this.graph.markDependentsDirty(rec.sheet, rec.row, rec.col);
       }
     }
+    this.graph.invalidateIndex();
     this.graph.dirtyVolatileAffected();
+  }
+
+  /** Graph provider: a defined name's lambda precedents and volatility. */
+  private namedLambdaInfo(name: string): NamedLambdaInfo | undefined {
+    const value = this.definedNames.get(name.toUpperCase());
+    if (!value || value.kind !== "lambda") return undefined;
+    return {
+      precedents: collectPrecedents(
+        value.body,
+        { row: value.originRow as never, col: value.originCol as never },
+        new Set(value.params.map((p) => p.name.toUpperCase())),
+      ),
+      volatileBody: value.volatileBody,
+    };
   }
 
   resolveName(name: string): EvalValue | undefined {

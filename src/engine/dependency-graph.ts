@@ -16,8 +16,13 @@
  * the graph does not own table or spill state.
  */
 import { cellKey, normalizeRange, rangeContains, type RangeCoord } from "@/parser/address";
-import type { Node, Precedents } from "@/parser/ast";
-import { effectivePrecedents, type CellRecord, type CellStore } from "@/engine/cell-store";
+import { lambdaShape, letShape, type Node, type Precedents } from "@/parser/ast";
+import {
+  effectivePrecedents,
+  mergePrecedents,
+  type CellRecord,
+  type CellStore,
+} from "@/engine/cell-store";
 import { tableBodyContains, tableContains, totalsRowOf, type TableModel } from "@/engine/tables";
 import type { FunctionRegistry } from "@/functions/registry";
 
@@ -33,9 +38,16 @@ export interface TableLookup {
   all(): Iterable<TableModel>;
 }
 
+/** A defined name holding a lambda: its body's precedents and volatility. */
+export interface NamedLambdaInfo {
+  /** Free precedents of the lambda body (parameters excluded). */
+  readonly precedents: Precedents;
+  /** True when the lambda body contains a volatile call. */
+  readonly volatileBody: boolean;
+}
+
 /** Spill-attempt rectangles the graph treats as dependencies. */
-export interface SpillWatchProvider {
-  /** Anchors with a spill attempt; their rectangles watch for changes. */
+export interface SpillWatchProvider {  /** Anchors with a spill attempt; their rectangles watch for changes. */
   watchers(): readonly CellRecord[];
   /** Rebuild the watch list from the given records. */
   rebuildWatch(records: Iterable<CellRecord>): void;
@@ -53,6 +65,10 @@ export class DependencyGraph {
   /** Lazily built dependents index; invalidated when formulas change. */
   private dependentsIndex: Map<string, CellRecord[]> | undefined;
   private rangeDependents: CellRecord[] = [];
+  /** Per-record precedents expanded through named lambdas (index build). */
+  private expandedPrecedents = new Map<CellRecord, Precedents | undefined>();
+  /** Per-record: a referenced named lambda has a volatile body. */
+  private namedLambdaVolatile = new Map<CellRecord, boolean>();
   /**
    * True when some formula cell is dirty (or volatile) and might
    * spill over cells being read. Guards anchor evaluation so
@@ -68,6 +84,7 @@ export class DependencyGraph {
     private readonly tables: TableLookup,
     private readonly spills: SpillWatchProvider,
     private readonly volatileRecalc: boolean,
+    private readonly namedLambda: (name: string) => NamedLambdaInfo | undefined,
   ) {}
 
   /** Whether dirty formula cells might spill over cells being read. */
@@ -95,33 +112,64 @@ export class DependencyGraph {
     this.volatileSeen = true;
   }
 
-  /** Whether an AST contains a volatile function call. */
+  /**
+   * Whether an AST contains a volatile function call. Scope-aware:
+   * a LET/LAMBDA local shadows the registry function of the same
+   * name, and a LAMBDA body counts (a cell holding or invoking a
+   * volatile-bodied lambda re-evaluates with the volatile policy).
+   */
   astIsVolatile(node: Node): boolean {
     let found = false;
-    const walk = (n: Node): void => {
+    const walk = (n: Node, locals: ReadonlySet<string>): void => {
       if (found) return;
       switch (n.type) {
-        case "call":
-          if (this.registry.isVolatileId(n.nameId)) found = true;
-          for (const a of n.args) walk(a);
+        case "call": {
+          if (n.name === "LET") {
+            const shape = letShape(n.args);
+            if (shape) {
+              const scope = new Set(locals);
+              for (const binding of shape.bindings) {
+                walk(binding.value, scope);
+                if (binding.name !== "") scope.add(binding.name.toUpperCase());
+              }
+              walk(shape.body, scope);
+              break;
+            }
+          }
+          if (n.name === "LAMBDA") {
+            const shape = lambdaShape(n.args);
+            if (shape) {
+              const scope = new Set(locals);
+              for (const param of shape.params) {
+                if (param.name !== "") scope.add(param.name.toUpperCase());
+              }
+              walk(shape.body, scope);
+              break;
+            }
+          }
+          if (!locals.has(n.name.toUpperCase()) && this.registry.isVolatileId(n.nameId)) {
+            found = true;
+          }
+          for (const a of n.args) walk(a, locals);
+          break;
+        }
+        case "invoke":
+          walk(n.callee, locals);
+          for (const a of n.args) walk(a, locals);
           break;
         case "unary":
-          walk(n.operand);
+          walk(n.operand, locals);
           break;
         case "binary":
         case "intersect":
-          walk(n.left);
-          walk(n.right);
+          walk(n.left, locals);
+          walk(n.right, locals);
           break;
         case "union":
-          for (const p of n.parts) walk(p);
-          break;
-        case "invoke":
-          walk(n.callee);
-          for (const a of n.args) walk(a);
+          for (const p of n.parts) walk(p, locals);
           break;
         case "array":
-          for (const r of n.rows) for (const c of r) walk(c);
+          for (const r of n.rows) for (const c of r) walk(c, locals);
           break;
         case "literal":
         case "reference":
@@ -135,7 +183,7 @@ export class DependencyGraph {
           break;
       }
     };
-    walk(node);
+    walk(node, new Set<string>());
     return found;
   }
 
@@ -147,10 +195,13 @@ export class DependencyGraph {
   private buildIndex(): void {
     this.dependentsIndex = new Map();
     this.rangeDependents = [];
+    this.expandedPrecedents = new Map();
+    this.namedLambdaVolatile = new Map();
     const records = [...this.store.allRecords()];
     this.spills.rebuildWatch(records);
     for (const rec of records) {
-      const p = effectivePrecedents(rec);
+      const p = this.expandPrecedents(rec);
+      this.expandedPrecedents.set(rec, p);
       if (!p) continue;
       for (const cell of p.cells) {
         const key = cellKey(cell.sheet ?? rec.sheet, cell.coord.row, cell.coord.col);
@@ -167,21 +218,51 @@ export class DependencyGraph {
   }
 
   /**
+   * A record's precedents expanded through defined names holding
+   * lambdas: a formula calling a named lambda depends on the
+   * lambda body's free precedents, transitively through further
+   * named lambdas. Also records whether any reached lambda body
+   * is volatile.
+   */
+  private expandPrecedents(rec: CellRecord): Precedents | undefined {
+    const base = effectivePrecedents(rec);
+    if (!base) return undefined;
+    const sets: Precedents[] = [base];
+    const visited = new Set<string>();
+    const queue = [...base.names];
+    let volatileBody = false;
+    while (queue.length > 0) {
+      const name = queue.shift();
+      if (name === undefined) break;
+      const key = name.toUpperCase();
+      if (visited.has(key)) continue;
+      visited.add(key);
+      const info = this.namedLambda(name);
+      if (!info) continue;
+      volatileBody = volatileBody || info.volatileBody;
+      sets.push(info.precedents);
+      queue.push(...info.precedents.names);
+    }
+    this.namedLambdaVolatile.set(rec, volatileBody);
+    return mergePrecedents(sets);
+  }
+
+  /**
    * A cell is volatile-affected when it is volatile itself or any
    * of its (static or dynamic) precedents is volatile-affected.
    * Computed to a fixpoint whenever the dependents index is rebuilt.
    */
   private computeVolatileAffected(records: readonly CellRecord[]): void {
     for (const rec of records) {
-      rec.volatileAffected = rec.volatile;
+      rec.volatileAffected = rec.volatile || (this.namedLambdaVolatile.get(rec) ?? false);
     }
-    if (!this.volatileSeen) return;
+    if (!this.volatileSeen && ![...this.namedLambdaVolatile.values()].some(Boolean)) return;
     let changed = true;
     while (changed) {
       changed = false;
       for (const rec of records) {
         if (rec.volatileAffected) continue;
-        const p = effectivePrecedents(rec);
+        const p = this.expandedPrecedents.get(rec);
         if (p && this.precedentsVolatile(rec, p)) {
           rec.volatileAffected = true;
           changed = true;
@@ -247,7 +328,7 @@ export class DependencyGraph {
     this.ensureIndex();
     const out: CellRecord[] = [...(this.dependentsIndex?.get(cellKey(sheet, r, c)) ?? [])];
     for (const rec of this.rangeDependents) {
-      const p = effectivePrecedents(rec);
+      const p = this.expandedPrecedents.get(rec);
       if (!p) continue;
       if (rec.sheet === sheet && rec.row === r && rec.col === c) continue;
       for (const range of p.ranges) {

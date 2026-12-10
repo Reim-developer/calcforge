@@ -82,9 +82,13 @@ export interface WorkbookReader extends ReferenceReader {
 
 /**
  * Maximum nested lambda invocations. Deeper recursion returns
- * #CALC! instead of overflowing the host stack.
+ * #CALC! instead of overflowing the host stack. The limit sits
+ * well under the depth at which the evaluator's own call stack
+ * would overflow (measured: 300 nested invocations evaluate
+ * cleanly, 384 overflow), leaving margin for deeper expression
+ * shapes and smaller host stacks.
  */
-export const MAX_LAMBDA_DEPTH = 512;
+export const MAX_LAMBDA_DEPTH = 256;
 
 /** Per-cell-evaluation collection state (dynamic precedents, volatility). */
 export interface DynamicFrame {
