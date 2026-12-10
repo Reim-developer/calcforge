@@ -19,6 +19,7 @@ import { run as statistics } from "../examples/statistics";
 import { run as text } from "../examples/text";
 import { run as volatile } from "../examples/volatile";
 import { run as xlsx } from "../examples/xlsx";
+import { run as xlsxLayout } from "../examples/xlsx-layout";
 
 describe("examples", () => {
   it("basic", () => {
@@ -48,6 +49,9 @@ describe("examples", () => {
   });
   it("xlsx", () => {
     expect(xlsx()).toContain("Formula cells checked: 40, mismatches: 0");
+  });
+  it("xlsx-layout", () => {
+    expect(xlsxLayout()).toContain("Merges: A1:C1");
   });
   it("dynamic-arrays", () => {
     expect(dynamicArrays()).toEqual([

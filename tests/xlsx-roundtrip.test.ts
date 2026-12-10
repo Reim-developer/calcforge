@@ -74,6 +74,15 @@ function expectRoundTrip(wb: Workbook): void {
   }
   expect(problems).toEqual([]);
   expect(after.tables).toEqual(before.tables);
+  const layoutOf = (snap: WorkbookSnapshot) =>
+    snap.sheets.map((s) => ({
+      name: s.name,
+      merges: s.merges,
+      frozenPanes: s.frozenPanes,
+      columnWidths: s.columnWidths,
+      rowHeights: s.rowHeights,
+    }));
+  expect(layoutOf(after)).toEqual(layoutOf(before));
   expect(after.definedNames.map((d) => d.name).sort()).toEqual(
     before.definedNames.map((d) => d.name).sort(),
   );
@@ -106,5 +115,48 @@ describe("xlsx round-trip", () => {
     s.setFormula("A2", "=A1+1");
     s.setNumberFormat("A2", "yyyy-mm-dd");
     expectRoundTrip(wb);
+  });
+
+  it("merges, freeze panes, and dimensions round-trip", () => {
+    const wb = new Workbook();
+    const s = wb.sheet("Sheet1");
+    s.setCell("A1", "title");
+    s.setCell("A3", 10);
+    s.setCell("B3", 20);
+    s.setFormula("A4", "=SUM(A3:B3)");
+    s.merge("A1:B2");
+    s.merge("D1:D3");
+    s.freezePanes("B2");
+    s.setColumnWidth("A", 24.5);
+    s.setColumnWidth("B", 24.5);
+    s.setColumnWidth("D", 10);
+    s.setRowHeight(3, 30);
+    s.setRowHeight(9, 12.75);
+    expectRoundTrip(wb);
+    const restored = workbookFromXlsx(workbookToXlsx(wb));
+    const rs = restored.sheet("Sheet1");
+    expect(rs.merges()).toEqual(["A1:B2", "D1:D3"]);
+    expect(rs.frozenPanes()).toBe("B2");
+    expect(rs.getColumnWidth("A")).toBe(24.5);
+    expect(rs.getColumnWidth("B")).toBe(24.5);
+    expect(rs.getColumnWidth("D")).toBe(10);
+    expect(rs.getRowHeight(3)).toBe(30);
+    expect(rs.getRowHeight(9)).toBe(12.75);
+    expect(rs.getString("A1")).toBe("title");
+    expect(rs.getValue("B2")).toEqual({ kind: "empty" });
+    expect(rs.getNumber("A4")).toBe(30);
+  });
+
+  it("freeze panes with a single split round-trip", () => {
+    const wb = new Workbook();
+    const s = wb.sheet("Sheet1");
+    s.setCell("A1", 1);
+    s.freezePanes("A3");
+    const restored = workbookFromXlsx(workbookToXlsx(wb));
+    expect(restored.sheet("Sheet1").frozenPanes()).toBe("A3");
+    const wb2 = new Workbook();
+    wb2.sheet("Sheet1").freezePanes("C1");
+    const restored2 = workbookFromXlsx(workbookToXlsx(wb2));
+    expect(restored2.sheet("Sheet1").frozenPanes()).toBe("C1");
   });
 });

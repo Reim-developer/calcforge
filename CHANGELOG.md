@@ -20,6 +20,15 @@
   from either end, accept delimiter arrays, and support
   match-end and if-not-found fallbacks.
 
+- Sheet layout: merged cells, freeze panes, custom column
+  widths, and custom row heights, in the API (`merge`,
+  `unmerge`, `merges`, `freezePanes`, `frozenPanes`,
+  `setColumnWidth`, `getColumnWidth`, `setRowHeight`,
+  `getRowHeight` on Workbook and Sheet) and in XLSX
+  round-trips. Merging keeps the top-left content and clears
+  covered cells, which then read as empty and reject writes;
+  merged cells obstruct spills.
+
 ### Changed
 
 - Criteria matching now follows Excel's criteria semantics

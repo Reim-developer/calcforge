@@ -93,6 +93,7 @@ export {
   readXlsx,
   workbookFromXlsx,
   type XlsxCell,
+  type XlsxSheetLayout,
   type XlsxTable,
   type XlsxWorkbookData,
 } from "@/xlsx/xlsx";

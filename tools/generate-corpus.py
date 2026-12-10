@@ -398,6 +398,29 @@ WORKBOOKS: dict[str, dict[str, dict[str, object]]] = {
             "A48": '=TEXTSPLIT("a,b")',
         },
     },
+    # Merged cells, freeze panes, and dimensions: formulas over
+    # merged ranges (covered cells read as empty), LibreOffice
+    # recalculated.
+    "merges": {
+        "Data": {
+            "A1": "Report", "A2": 10, "B2": 20, "C2": 30,
+            "A4": "=SUM(A2:C2)",
+            "D1": "=A1", "D2": "=SUM(A1:C2)", "D3": "=B1+5",
+            "D4": "=COUNT(A1:C2)", "D5": "=A4*2", "E1": "=ISBLANK(B1)",
+            "E2": "=COUNTA(A1:C2)",
+            "__layout__": {
+                "merges": ["A1:C1", "A4:B4"],
+                "freeze": "B2",
+                "colWidths": {"A": 20, "B": 12.5},
+                "rowHeights": {"1": 24},
+            },
+        },
+        "Sheet1": {
+            "A1": "=Data!A1",
+            "A2": "=SUM(Data!A1:C2)",
+            "A3": "=Data!B1",
+        },
+    },
     # Criteria family: wildcards, escapes, relational criteria over
     # mixed-type ranges, date criteria, dimension errors, SUMIF
     # sum-range resizing, and array criteria.
@@ -483,6 +506,16 @@ def write_raw(name: str, sheets: dict[str, dict[str, object]]) -> Path:
         else:
             ws = wb.create_sheet(sheet_name)
         for address, value in cells.items():
+            if address == "__layout__":
+                for merge in value.get("merges", []):
+                    ws.merge_cells(merge)
+                if value.get("freeze"):
+                    ws.freeze_panes = value["freeze"]
+                for col, width in value.get("colWidths", {}).items():
+                    ws.column_dimensions[col].width = width
+                for row, height in value.get("rowHeights", {}).items():
+                    ws.row_dimensions[int(row)].height = height
+                continue
             if address == "__table__":
                 from openpyxl.worksheet.table import Table, TableColumn, TableStyleInfo
 

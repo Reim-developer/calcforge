@@ -49,6 +49,20 @@ export interface XlsxWorkbookData {
   readonly tables: readonly XlsxTable[];
   /** Defined names as stored: name plus raw definition text. */
   readonly definedNames: readonly { readonly name: string; readonly text: string }[];
+  /** Per-sheet layout: merges, frozen panes, column widths, row heights. */
+  readonly layout: readonly XlsxSheetLayout[];
+}
+
+export interface XlsxSheetLayout {
+  readonly sheet: string;
+  /** Merged ranges in A1 form. */
+  readonly merges: readonly string[];
+  /** Top-left unfrozen cell in A1 form, when panes are frozen. */
+  readonly frozenPanes: string | undefined;
+  /** Custom column widths in character units, by 1-based column. */
+  readonly columnWidths: readonly { readonly column: number; readonly width: number }[];
+  /** Custom row heights in points, by 1-based row. */
+  readonly rowHeights: readonly { readonly row: number; readonly height: number }[];
 }
 
 export interface XlsxTable {
@@ -277,7 +291,71 @@ export function readXlsx(data: Uint8Array): XlsxWorkbookData {
     }
   }
 
-  return { sheets: sheetInfos.map((s) => s.name), cells, tables, definedNames };
+  return {
+    sheets: sheetInfos.map((s) => s.name),
+    cells,
+    tables,
+    definedNames,
+    layout: sheetInfos.map((info) => parseSheetLayout(info.name, getText(info.path) ?? "")),
+  };
+}
+
+function truthyAttr(value: string | undefined): boolean {
+  return value === "1" || value?.toLowerCase() === "true";
+}
+
+function parseSheetLayout(sheet: string, xml: string): XlsxSheetLayout {
+  const merges: string[] = [];
+  const mergeRe = /<mergeCell\s+([^>]*?)\/>/g;
+  let mm: RegExpExecArray | null;
+  while ((mm = mergeRe.exec(xml)) !== null) {
+    const ref = attr(mm[1] ?? "", "ref");
+    if (ref) merges.push(ref.replace(/\$/g, ""));
+  }
+  let frozenPanes: string | undefined;
+  const paneTag = /<pane\s+([^>]*?)\/>/.exec(xml)?.[1];
+  if (paneTag && attr(paneTag, "state") === "frozen") {
+    const topLeft = attr(paneTag, "topLeftCell");
+    if (topLeft) {
+      frozenPanes = topLeft.replace(/\$/g, "");
+    } else {
+      const xSplit = Number.parseInt(attr(paneTag, "xSplit") ?? "0", 10);
+      const ySplit = Number.parseInt(attr(paneTag, "ySplit") ?? "0", 10);
+      if (xSplit > 0 || ySplit > 0) {
+        frozenPanes = `${columnName((Number.isFinite(xSplit) ? xSplit : 0) + 1)}${(Number.isFinite(ySplit) ? ySplit : 0) + 1}`;
+      }
+    }
+  }
+  const columnWidths: { column: number; width: number }[] = [];
+  const colRe = /<col\s+([^>]*?)\/>/g;
+  let cm: RegExpExecArray | null;
+  while ((cm = colRe.exec(xml)) !== null) {
+    const tag = cm[1] ?? "";
+    const width = Number(attr(tag, "width"));
+    const customWidth = attr(tag, "customWidth");
+    if (!Number.isFinite(width) || width <= 0) continue;
+    if (customWidth !== undefined && !truthyAttr(customWidth)) continue;
+    const min = Number.parseInt(attr(tag, "min") ?? "", 10);
+    const max = Number.parseInt(attr(tag, "max") ?? "", 10);
+    if (!Number.isFinite(min) || !Number.isFinite(max)) continue;
+    const end = Math.min(max, 16384);
+    for (let c = Math.max(min, 1); c <= end; c += 1) {
+      columnWidths.push({ column: c, width });
+    }
+  }
+  const rowHeights: { row: number; height: number }[] = [];
+  const rowRe = /<row\s+([^>]*?)(?:\/>|>)/g;
+  let rm: RegExpExecArray | null;
+  while ((rm = rowRe.exec(xml)) !== null) {
+    const tag = rm[1] ?? "";
+    if (!truthyAttr(attr(tag, "customHeight"))) continue;
+    const row = Number.parseInt(attr(tag, "r") ?? "", 10);
+    const height = Number(attr(tag, "ht"));
+    if (Number.isFinite(row) && Number.isFinite(height) && height >= 0) {
+      rowHeights.push({ row, height });
+    }
+  }
+  return { sheet, merges, frozenPanes, columnWidths, rowHeights };
 }
 
 /** Resolve a relationship target against the referring part's folder. */
@@ -348,6 +426,18 @@ export function workbookFromXlsx(data: Uint8Array, options: WorkbookOptions = {}
       wb.setNumberFormat(cell.sheet, cell.address, cell.numberFormat);
     }
   }
+  // Merges register after cells (covered cells clear) and before
+  // tables, mirroring Excel's mutual exclusion. A malformed or
+  // conflicting merge is skipped; its cells remain loaded.
+  for (const layout of parsed.layout) {
+    for (const merge of layout.merges) {
+      try {
+        wb.merge(layout.sheet, merge);
+      } catch {
+        // Skip: cells already loaded.
+      }
+    }
+  }
   // Tables register after cells so loading does not trigger expansion.
   // A malformed or conflicting table definition is skipped; its cells
   // remain loaded as ordinary cells.
@@ -371,6 +461,30 @@ export function workbookFromXlsx(data: Uint8Array, options: WorkbookOptions = {}
   for (const dn of parsed.definedNames) {
     const value = resolveDefinedName(wb, dn.text);
     if (value !== undefined) wb.defineName(dn.name, value);
+  }
+  // Frozen panes and dimensions carry no calculation effect.
+  for (const layout of parsed.layout) {
+    if (layout.frozenPanes) {
+      try {
+        wb.freezePanes(layout.sheet, layout.frozenPanes);
+      } catch {
+        // Skip malformed pane state.
+      }
+    }
+    for (const w of layout.columnWidths) {
+      try {
+        wb.setColumnWidth(layout.sheet, w.column, w.width);
+      } catch {
+        // Skip malformed widths.
+      }
+    }
+    for (const h of layout.rowHeights) {
+      try {
+        wb.setRowHeight(layout.sheet, h.row, h.height);
+      } catch {
+        // Skip malformed heights.
+      }
+    }
   }
   return wb;
 }

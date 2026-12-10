@@ -14,7 +14,7 @@
  */
 import { zipSync } from "fflate";
 import type { EvalValue } from "@/engine/types";
-import type { SnapshotCell, Workbook, WorkbookSnapshot } from "@/engine/workbook";
+import type { SheetSnapshot, SnapshotCell, Workbook, WorkbookSnapshot } from "@/engine/workbook";
 import { builtinFormatId, FIRST_CUSTOM_FORMAT_ID } from "./formats";
 import { prefixFutureFunctions } from "./futurefn";
 
@@ -169,11 +169,12 @@ function formatNumber(n: number): string {
 }
 
 function sheetXml(
-  cells: readonly SnapshotCell[],
+  sheet: SheetSnapshot,
   stringIndex: Map<string, number>,
   styles: StylePlan,
   tableCount: number,
 ): string {
+  const cells = sheet.cells;
   const byRow = new Map<number, SnapshotCell[]>();
   let maxRow = 0;
   let maxCol = 0;
@@ -184,18 +185,43 @@ function sheetXml(
     maxRow = Math.max(maxRow, cell.row);
     maxCol = Math.max(maxCol, cell.col);
   }
-  const rows = [...byRow.keys()]
-    .sort((a, b) => a - b)
+  const heightByRow = new Map(sheet.rowHeights.map((h) => [h.row, h.height]));
+  for (const h of sheet.rowHeights) maxRow = Math.max(maxRow, h.row);
+  for (const w of sheet.columnWidths) maxCol = Math.max(maxCol, w.column);
+  for (const merge of sheet.merges) {
+    const end = merge.split(":")[1] ?? merge;
+    const m = /^([A-Z]+)(\d+)$/.exec(end);
+    if (m) {
+      maxRow = Math.max(maxRow, Number.parseInt(m[2] ?? "0", 10));
+      maxCol = Math.max(maxCol, lettersToCol(m[1] ?? "A"));
+    }
+  }
+  const rowNumbers = [...new Set([...byRow.keys(), ...heightByRow.keys()])].sort((a, b) => a - b);
+  const rows = rowNumbers
     .map((r) => {
       const rowCells = (byRow.get(r) ?? [])
         .map((c) => cellXml(c, stringIndex, styles))
         .filter((x) => x !== "")
         .join("");
-      return rowCells === "" ? "" : `<row r="${r}">${rowCells}</row>`;
+      const height = heightByRow.get(r);
+      const heightAttrs =
+        height !== undefined ? ` ht="${formatNumber(height)}" customHeight="1"` : "";
+      if (rowCells === "" && heightAttrs === "") return "";
+      return rowCells === ""
+        ? `<row r="${r}"${heightAttrs}/>`
+        : `<row r="${r}"${heightAttrs}>${rowCells}</row>`;
     })
     .filter((x) => x !== "")
     .join("");
   const dimension = maxRow > 0 ? `<dimension ref="A1:${colLetters(maxCol)}${maxRow}"/>` : "";
+  const sheetViews = frozenPanesXml(sheet.frozenPanes);
+  const cols = colsXml(sheet.columnWidths);
+  const mergeCells =
+    sheet.merges.length > 0
+      ? `<mergeCells count="${sheet.merges.length}">${sheet.merges
+          .map((m) => `<mergeCell ref="${escAttr(m)}"/>`)
+          .join("")}</mergeCells>`
+      : "";
   const tableParts =
     tableCount > 0
       ? `<tableParts count="${tableCount}">${Array.from(
@@ -207,10 +233,57 @@ function sheetXml(
     XML_DECL +
     `<worksheet xmlns="${MAIN_NS}" xmlns:r="${REL_NS}">` +
     dimension +
+    sheetViews +
+    cols +
     `<sheetData>${rows}</sheetData>` +
+    mergeCells +
     tableParts +
     "</worksheet>"
   );
+}
+
+function lettersToCol(letters: string): number {
+  let n = 0;
+  for (const ch of letters) n = n * 26 + (ch.charCodeAt(0) - 64);
+  return n;
+}
+
+function frozenPanesXml(frozenPanes: string | undefined): string {
+  if (!frozenPanes) return "";
+  const m = /^([A-Z]+)(\d+)$/.exec(frozenPanes);
+  if (!m) return "";
+  const xSplit = lettersToCol(m[1] ?? "A") - 1;
+  const ySplit = Number.parseInt(m[2] ?? "1", 10) - 1;
+  if (xSplit <= 0 && ySplit <= 0) return "";
+  const activePane =
+    xSplit > 0 && ySplit > 0 ? "bottomRight" : xSplit > 0 ? "topRight" : "bottomLeft";
+  const splits =
+    (xSplit > 0 ? ` xSplit="${xSplit}"` : "") + (ySplit > 0 ? ` ySplit="${ySplit}"` : "");
+  return (
+    `<sheetViews><sheetView workbookViewId="0">` +
+    `<pane${splits} topLeftCell="${frozenPanes}" activePane="${activePane}" state="frozen"/>` +
+    `<selection pane="${activePane}" activeCell="${frozenPanes}" sqref="${frozenPanes}"/>` +
+    `</sheetView></sheetViews>`
+  );
+}
+
+function colsXml(
+  columnWidths: readonly { readonly column: number; readonly width: number }[],
+): string {
+  if (columnWidths.length === 0) return "";
+  const sorted = [...columnWidths].sort((a, b) => a.column - b.column);
+  const groups: { min: number; max: number; width: number }[] = [];
+  for (const w of sorted) {
+    const last = groups[groups.length - 1];
+    if (last?.width === w.width && last.max === w.column - 1) last.max = w.column;
+    else groups.push({ min: w.column, max: w.column, width: w.width });
+  }
+  return `<cols>${groups
+    .map(
+      (g) =>
+        `<col min="${g.min}" max="${g.max}" width="${formatNumber(g.width)}" customWidth="1"/>`,
+    )
+    .join("")}</cols>`;
 }
 
 function colLetters(col: number): string {
@@ -297,10 +370,7 @@ export function workbookToXlsx(wb: Workbook): Uint8Array {
   snapshot.sheets.forEach((sheet, i) => {
     const n = i + 1;
     const tableIndexes = tablesBySheet.get(sheet.name) ?? [];
-    put(
-      `xl/worksheets/sheet${n}.xml`,
-      sheetXml(sheet.cells, stringIndex, styles, tableIndexes.length),
-    );
+    put(`xl/worksheets/sheet${n}.xml`, sheetXml(sheet, stringIndex, styles, tableIndexes.length));
     if (tableIndexes.length > 0) {
       const rels = tableIndexes
         .map(
