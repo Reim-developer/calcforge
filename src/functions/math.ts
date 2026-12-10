@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 import { DIV0, NUM_ERR, num, VALUE_ERR, type CellValue } from "@/engine/types";
-import { defineFunction, type FunctionDef } from "./registry";
+import { defineFunction, type FunctionDef } from "@/functions/registry";
 
 function finite(n: number): CellValue {
   return Number.isFinite(n) ? num(n) : NUM_ERR;

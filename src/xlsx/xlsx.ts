@@ -11,9 +11,9 @@
  * point); ZIP and inflate are provided by fflate, the package's single
  * runtime dependency.
  */
-import { unzip } from "./zip";
-import { builtinFormatCode } from "./formats";
-import { stripFuturePrefixes } from "./futurefn";
+import { unzip } from "@/xlsx/zip";
+import { builtinFormatCode } from "@/xlsx/formats";
+import { stripFuturePrefixes } from "@/xlsx/futurefn";
 import {
   bool,
   EMPTY,

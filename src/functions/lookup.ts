@@ -27,8 +27,13 @@ import {
   type RangeValue,
 } from "@/engine/types";
 import { collectPrecedents, type Node } from "@/parser/ast";
-import { wildcardEqual } from "./criteria";
-import { defineFunction, defineLazyFunction, type EvalContext, type FunctionDef } from "./registry";
+import { wildcardEqual } from "@/functions/criteria";
+import {
+  defineFunction,
+  defineLazyFunction,
+  type EvalContext,
+  type FunctionDef,
+} from "@/functions/registry";
 
 function collectNameNodes(node: Node): Extract<Node, { type: "name" }>[] {
   const out: Extract<Node, { type: "name" }>[] = [];

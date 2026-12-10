@@ -29,9 +29,9 @@ import {
   row,
   type CellCoord,
   type RangeCoord,
-} from "./address";
-import type { BinaryOp, Node, StructuredSpecifier } from "./ast";
-import { sharedInterner } from "./interner";
+} from "@/parser/address";
+import type { BinaryOp, Node, StructuredSpecifier } from "@/parser/ast";
+import { sharedInterner } from "@/parser/interner";
 import { bool, err, isErrorCode, num, str, type CellValue } from "@/engine/types";
 
 export class FormulaParseError extends Error {

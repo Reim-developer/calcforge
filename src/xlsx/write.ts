@@ -15,8 +15,8 @@
 import { zipSync } from "fflate";
 import type { EvalValue } from "@/engine/types";
 import type { SheetSnapshot, SnapshotCell, Workbook, WorkbookSnapshot } from "@/engine/workbook";
-import { builtinFormatId, FIRST_CUSTOM_FORMAT_ID } from "./formats";
-import { prefixFutureFunctions } from "./futurefn";
+import { builtinFormatId, FIRST_CUSTOM_FORMAT_ID } from "@/xlsx/formats";
+import { prefixFutureFunctions } from "@/xlsx/futurefn";
 
 const XML_DECL = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n';
 const MAIN_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";

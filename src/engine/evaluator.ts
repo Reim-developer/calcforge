@@ -17,7 +17,7 @@ import {
   toBoolean,
   toNumber,
   toText,
-} from "./coercion";
+} from "@/engine/coercion";
 import type { EvalContext, FunctionRegistry } from "@/functions/registry";
 import {
   bool,
@@ -33,7 +33,7 @@ import {
   type EvalValue,
   type RangeArea,
   type RangeValue,
-} from "./types";
+} from "@/engine/types";
 
 /** A resolved rectangular reference on one sheet. */
 export interface ResolvedRef {

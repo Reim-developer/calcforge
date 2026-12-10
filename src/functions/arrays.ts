@@ -22,7 +22,7 @@ import {
   type EvalValue,
   type RangeValue,
 } from "@/engine/types";
-import { defineArrayFunction, type EvalContext, type FunctionDef } from "./registry";
+import { defineArrayFunction, type EvalContext, type FunctionDef } from "@/functions/registry";
 
 /** Largest array SEQUENCE/RANDARRAY will materialize. */
 const MAX_ARRAY_CELLS = 8_388_608;

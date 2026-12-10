@@ -77,11 +77,10 @@ export default tseslint.config(
     },
   },
   {
-    // Import convention: cross-subsystem imports inside src use the
-    // @/ alias (tsconfig paths, resolved by tsup at build time);
-    // same-directory imports stay "./x". Parent-directory traversal
-    // is banned so subsystem boundaries stay visible in the import
-    // specifier.
+    // Import convention: every import inside src uses the @/ alias
+    // (tsconfig paths, resolved by tsup at build time), including
+    // same-directory imports. One style keeps subsystem boundaries
+    // visible in every specifier and makes file moves refactor-safe.
     files: ["src/**/*.ts"],
     rules: {
       "no-restricted-imports": [
@@ -89,9 +88,9 @@ export default tseslint.config(
         {
           patterns: [
             {
-              regex: "^\\.\\./",
+              regex: "^\\.",
               message:
-                "Do not use parent-directory imports in src. Use the @/ alias for cross-subsystem imports (bundler-resolved, no parent traversal).",
+                "Do not use relative imports in src. Use the @/ alias for every src-internal import (bundler-resolved, no relative traversal).",
             },
           ],
         },

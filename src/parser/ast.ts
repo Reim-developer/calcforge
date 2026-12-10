@@ -3,8 +3,8 @@
  * Copyright 2026 Scheherazade
  * SPDX-License-Identifier: Apache-2.0
  */
-import type { CellCoord, RangeCoord } from "./address";
-import { sharedInterner } from "./interner";
+import type { CellCoord, RangeCoord } from "@/parser/address";
+import { sharedInterner } from "@/parser/interner";
 import type { CellValue } from "@/engine/types";
 
 export const BINARY_OPS = ["+", "-", "*", "/", "^", "&", "=", "<>", "<", "<=", ">", ">="] as const;

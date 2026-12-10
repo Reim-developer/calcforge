@@ -24,7 +24,12 @@ import {
   type RangeValue,
 } from "@/engine/types";
 import type { Node } from "@/parser/ast";
-import { defineFunction, defineLazyFunction, type EvalContext, type FunctionDef } from "./registry";
+import {
+  defineFunction,
+  defineLazyFunction,
+  type EvalContext,
+  type FunctionDef,
+} from "@/functions/registry";
 
 function intArg(n: number): number {
   return Math.trunc(n);

@@ -15,7 +15,7 @@ import {
   ymdToSerial,
 } from "@/engine/dates";
 import { num, NUM_ERR, VALUE_ERR } from "@/engine/types";
-import { defineFunction, type FunctionDef } from "./registry";
+import { defineFunction, type FunctionDef } from "@/functions/registry";
 
 function addMonths(serial: number, months: number): number {
   const ymd = serialToYmd(serial);

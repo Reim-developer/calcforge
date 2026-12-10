@@ -16,8 +16,13 @@ import {
   type EvalValue,
   type RangeValue,
 } from "@/engine/types";
-import { compileCriteria, type CriteriaPredicate } from "./criteria";
-import { defineFunction, defineLazyFunction, type EvalContext, type FunctionDef } from "./registry";
+import { compileCriteria, type CriteriaPredicate } from "@/functions/criteria";
+import {
+  defineFunction,
+  defineLazyFunction,
+  type EvalContext,
+  type FunctionDef,
+} from "@/functions/registry";
 import type { Node } from "@/parser/ast";
 
 function mean(xs: readonly number[]): number {

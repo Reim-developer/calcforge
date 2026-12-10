@@ -44,8 +44,8 @@ import {
   type Precedents,
   type StructuredSpecifier,
 } from "@/parser/ast";
-import { collectNumbers, scalarize } from "./coercion";
-import { Evaluator, type WorkbookReader } from "./evaluator";
+import { collectNumbers, scalarize } from "@/engine/coercion";
+import { Evaluator, type WorkbookReader } from "@/engine/evaluator";
 import { arrayFunctions } from "@/functions/arrays";
 import { datetimeFunctions } from "@/functions/datetime";
 import { infoFunctions } from "@/functions/info";
@@ -69,7 +69,7 @@ import {
   type TableColumn,
   type TableInfo,
   type TableModel,
-} from "./tables";
+} from "@/engine/tables";
 import {
   CYCLE_ERR,
   EMPTY,
@@ -85,7 +85,7 @@ import {
   type CellValue,
   type EvalValue,
   type RangeValue,
-} from "./types";
+} from "@/engine/types";
 
 export interface WorkbookOptions {
   /** Recalculate volatile functions on every recalculation pass. Default true. */

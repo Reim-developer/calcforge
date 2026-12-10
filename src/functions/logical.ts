@@ -20,7 +20,12 @@ import {
   type EvalValue,
   type RangeValue,
 } from "@/engine/types";
-import { defineFunction, defineLazyFunction, type EvalContext, type FunctionDef } from "./registry";
+import {
+  defineFunction,
+  defineLazyFunction,
+  type EvalContext,
+  type FunctionDef,
+} from "@/functions/registry";
 
 function evalScalar(ctx: EvalContext, node: Parameters<EvalContext["evaluate"]>[0]): CellValue {
   return scalarize(ctx.evaluate(node), ctx.originRow, ctx.originCol);

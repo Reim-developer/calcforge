@@ -5,7 +5,7 @@
  */
 import { scalarize } from "@/engine/coercion";
 import { bool, EMPTY, num, type CellValue } from "@/engine/types";
-import { defineFunction, defineLazyFunction, type FunctionDef } from "./registry";
+import { defineFunction, defineLazyFunction, type FunctionDef } from "@/functions/registry";
 
 function evalScalar(
   ctx: Parameters<Parameters<typeof defineLazyFunction>[0]["impl"]>[0],
