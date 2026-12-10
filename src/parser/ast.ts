@@ -3,7 +3,16 @@
  * Copyright 2026 Scheherazade
  * SPDX-License-Identifier: Apache-2.0
  */
-import { isR1C1, parseA1, parseR1C1, type CellCoord, type RangeCoord } from "@/parser/address";
+import {
+  col,
+  isR1C1,
+  normalizeRange,
+  parseA1,
+  parseR1C1,
+  row,
+  type CellCoord,
+  type RangeCoord,
+} from "@/parser/address";
 import { sharedInterner } from "@/parser/interner";
 import type { CellValue } from "@/engine/types";
 
@@ -85,6 +94,19 @@ export interface Precedents {
   readonly names: readonly string[];
   /** Tables named by structured references (undefined = containing table). */
   readonly tables: readonly (string | undefined)[];
+  /**
+   * Structured references with their specifiers and columns, for
+   * precise precedent resolution (cycle membership must see the
+   * rectangle a structured reference actually reads, not the
+   * whole table: a totals-row SUBTOTAL over a data column does
+   * not read itself).
+   */
+  readonly structured: readonly {
+    readonly table: string | undefined;
+    readonly specifiers: readonly StructuredSpecifier[];
+    readonly columnFrom: string | undefined;
+    readonly columnTo: string | undefined;
+  }[];
   /** Spill-range references (A1#): precedents are the anchor cell plus its spill range. */
   readonly spillRefs: readonly {
     readonly sheet: string | undefined;
@@ -184,28 +206,147 @@ export function lambdaShape(args: readonly Node[]): LambdaShape | undefined {
   return { params, body };
 }
 
+/**
+ * Static overlap rectangles of an intersection whose operands
+ * are plain references or ranges (possibly nested intersections)
+ * on a single sheet, or undefined when an operand is not
+ * statically a rectangle. An empty overlap yields an empty
+ * list: the intersection is the constant #NULL!.
+ */
+function intersectPrecedentRects(
+  node: Extract<Node, { type: "intersect" }>,
+  originSheet: string | undefined,
+): RangeCoord[] | undefined {
+  const rectsOf = (n: Node): RangeCoord[] | undefined => {
+    switch (n.type) {
+      case "reference": {
+        const sheet = n.sheetId !== undefined ? sharedInterner.sheetName(n.sheetId) : n.sheet;
+        return [
+          {
+            sheet,
+            startRow: n.coord.row,
+            startCol: n.coord.col,
+            endRow: n.coord.row,
+            endCol: n.coord.col,
+          },
+        ];
+      }
+      case "range":
+        return [normalizeRange(n.range)];
+      case "intersect": {
+        const left = rectsOf(n.left);
+        const right = rectsOf(n.right);
+        if (!left || !right) return undefined;
+        return overlapRects(left, right);
+      }
+      case "array":
+      case "binary":
+      case "call":
+      case "error":
+      case "invoke":
+      case "literal":
+      case "missing":
+      case "name":
+      case "range3d":
+      case "spillref":
+      case "structuredref":
+      case "unary":
+      case "union":
+        return undefined;
+    }
+  };
+  const overlapRects = (left: RangeCoord[], right: RangeCoord[]): RangeCoord[] | undefined => {
+    const overlaps: RangeCoord[] = [];
+    for (const l of left) {
+      for (const r of right) {
+        const lSheet = l.sheet ?? originSheet;
+        const rSheet = r.sheet ?? originSheet;
+        const bothRelative = l.sheet === undefined && r.sheet === undefined;
+        if (!bothRelative) {
+          if (lSheet === undefined || rSheet === undefined) return undefined;
+          // Rectangles on different sheets never overlap: the
+          // intersection is the constant #NULL! with no
+          // precedents, as in Excel.
+          if (lSheet.toUpperCase() !== rSheet.toUpperCase()) return [];
+        }
+        const startRow = Math.max(l.startRow, r.startRow);
+        const startCol = Math.max(l.startCol, r.startCol);
+        const endRow = Math.min(l.endRow, r.endRow);
+        const endCol = Math.min(l.endCol, r.endCol);
+        if (startRow <= endRow && startCol <= endCol) {
+          overlaps.push({
+            sheet: l.sheet ?? r.sheet,
+            startRow: row(startRow),
+            startCol: col(startCol),
+            endRow: row(endRow),
+            endCol: col(endCol),
+          });
+        }
+      }
+    }
+    return overlaps;
+  };
+  const left = rectsOf(node.left);
+  const right = rectsOf(node.right);
+  if (!left || !right) return undefined;
+  return overlapRects(left, right);
+}
+
+/**
+ * Record an invalid LET/LAMBDA binding name in the precedent
+ * scope so body occurrences of it are not precedents: a name
+ * node suppresses name precedents of that text; a reference
+ * node (the parser reads RC and A1-style binding names as
+ * references) suppresses references to that coordinate.
+ */
+function suppressInvalidLocal(
+  nameNode: Node | undefined,
+  scope: Set<string>,
+  suppressed: Set<string>,
+): void {
+  if (!nameNode) return;
+  if (nameNode.type === "name") {
+    scope.add(nameNode.name.toUpperCase());
+  } else if (nameNode.type === "reference") {
+    const sheet =
+      nameNode.sheetId !== undefined ? sharedInterner.sheetName(nameNode.sheetId) : nameNode.sheet;
+    if (sheet === undefined) {
+      suppressed.add(`${nameNode.coord.row},${nameNode.coord.col}`);
+    }
+  }
+}
+
 export function collectPrecedents(
   node: Node,
   origin?: CellCoord,
   initialLocals?: ReadonlySet<string>,
+  originSheet?: string,
 ): Precedents {
   const cells: { sheet: string | undefined; coord: CellCoord }[] = [];
   const ranges: RangeCoord[] = [];
   const ranges3d: { sheetFrom: string; sheetTo: string; range: RangeCoord }[] = [];
   const names: string[] = [];
   const tables: (string | undefined)[] = [];
+  const structured: Precedents["structured"][number][] = [];
   const spillRefs: { sheet: string | undefined; coord: CellCoord }[] = [];
   // Names bound by enclosing LET/LAMBDA scopes are locals, not
   // defined-name references, so they never become precedents. The
   // set is copied on scope entry; scopes are shallow in practice.
-  const walk = (n: Node, locals: ReadonlySet<string>): void => {
+  // References matching an invalid LET/LAMBDA binding name are
+  // occurrences of that (invalid) local, not cell precedents:
+  // the parser reads a binding name like RC as a reference to
+  // the origin cell, and counting it would make LET(RC,5,RC)
+  // a self-cycle instead of the #NAME? it evaluates to.
+  const walk = (n: Node, locals: ReadonlySet<string>, suppressed: ReadonlySet<string>): void => {
     switch (n.type) {
-      case "reference":
-        cells.push({
-          sheet: n.sheetId !== undefined ? sharedInterner.sheetName(n.sheetId) : n.sheet,
-          coord: n.coord,
-        });
+      case "reference": {
+        const sheet = n.sheetId !== undefined ? sharedInterner.sheetName(n.sheetId) : n.sheet;
+        if (sheet === undefined && suppressed.has(`${n.coord.row},${n.coord.col}`)) {
+          break;
+        }
+        cells.push({ sheet, coord: n.coord });
         break;
+      }
       case "spillref": {
         const sheet = n.sheetId !== undefined ? sharedInterner.sheetName(n.sheetId) : n.sheet;
         cells.push({ sheet, coord: n.coord });
@@ -223,32 +364,58 @@ export function collectPrecedents(
         break;
       case "structuredref":
         tables.push(n.table);
+        structured.push({
+          table: n.table,
+          specifiers: n.specifiers,
+          columnFrom: n.columnFrom,
+          columnTo: n.columnTo,
+        });
         break;
       case "unary":
-        walk(n.operand, locals);
+        walk(n.operand, locals, suppressed);
         break;
       case "binary":
-      case "intersect":
-        walk(n.left, locals);
-        walk(n.right, locals);
+        walk(n.left, locals, suppressed);
+        walk(n.right, locals, suppressed);
         break;
+      case "intersect": {
+        // An intersection's precedents are the overlap only, as
+        // in Excel: cells outside the overlap are never read,
+        // so they neither dirty the formula nor form cycles
+        // with it. Narrow statically when both sides are plain
+        // references or ranges on one sheet; otherwise collect
+        // both sides.
+        const overlaps = intersectPrecedentRects(n, originSheet);
+        if (overlaps) {
+          for (const rect of overlaps) ranges.push(rect);
+        } else {
+          walk(n.left, locals, suppressed);
+          walk(n.right, locals, suppressed);
+        }
+        break;
+      }
       case "union":
-        for (const p of n.parts) walk(p, locals);
+        for (const p of n.parts) walk(p, locals, suppressed);
         break;
       case "invoke":
-        walk(n.callee, locals);
-        for (const a of n.args) walk(a, locals);
+        walk(n.callee, locals, suppressed);
+        for (const a of n.args) walk(a, locals, suppressed);
         break;
       case "call": {
         if (n.name === "LET") {
           const shape = letShape(n.args);
           if (shape) {
             const scope = new Set(locals);
-            for (const binding of shape.bindings) {
-              walk(binding.value, scope);
-              if (binding.name !== "") scope.add(binding.name.toUpperCase());
-            }
-            walk(shape.body, scope);
+            const suppressedScope = new Set(suppressed);
+            shape.bindings.forEach((binding, i) => {
+              walk(binding.value, scope, suppressedScope);
+              if (binding.name !== "") {
+                scope.add(binding.name.toUpperCase());
+              } else {
+                suppressInvalidLocal(n.args[i * 2], scope, suppressedScope);
+              }
+            });
+            walk(shape.body, scope, suppressedScope);
             break;
           }
         }
@@ -256,10 +423,15 @@ export function collectPrecedents(
           const shape = lambdaShape(n.args);
           if (shape) {
             const scope = new Set(locals);
-            for (const param of shape.params) {
-              if (param.name !== "") scope.add(param.name.toUpperCase());
-            }
-            walk(shape.body, scope);
+            const suppressedScope = new Set(suppressed);
+            shape.params.forEach((param, i) => {
+              if (param.name !== "") {
+                scope.add(param.name.toUpperCase());
+              } else {
+                suppressInvalidLocal(n.args[i], scope, suppressedScope);
+              }
+            });
+            walk(shape.body, scope, suppressedScope);
             break;
           }
         }
@@ -271,11 +443,11 @@ export function collectPrecedents(
             parseA1(n.name)?.coord ?? (origin ? parseR1C1(n.name, origin) : undefined);
           if (refCoord) cells.push({ sheet: undefined, coord: refCoord });
         }
-        for (const a of n.args) walk(a, locals);
+        for (const a of n.args) walk(a, locals, suppressed);
         break;
       }
       case "array":
-        for (const r of n.rows) for (const c of r) walk(c, locals);
+        for (const r of n.rows) for (const c of r) walk(c, locals, suppressed);
         break;
       case "literal":
       case "missing":
@@ -283,6 +455,6 @@ export function collectPrecedents(
         break;
     }
   };
-  walk(node, initialLocals ?? new Set<string>());
-  return { cells, ranges, ranges3d, names, tables, spillRefs };
+  walk(node, initialLocals ?? new Set<string>(), new Set<string>());
+  return { cells, ranges, ranges3d, names, tables, structured, spillRefs };
 }

@@ -78,13 +78,27 @@ export class Recalculator {
   private readonly readFrames: Set<string>[] = [];
   private readonly cycleMembers = new Set<string>();
   /**
+   * Cycle membership by cell key, keyed to the precedent
+   * graph version it was computed at. Membership is a
+   * property of the precedent edges, so it stays valid
+   * until an edge changes (the graph version bumps on
+   * formula writes, dynamic precedent changes, and spill
+   * claim changes). Without this, every batch recomputes
+   * the SCC over its records' full precedent closure,
+   * which makes recalculating a long chain quadratic.
+   */
+  private readonly sccCache = new Map<string, { version: number; member: boolean }>();
+  /**
    * The current iterative evaluation batch: a topological order
    * over the precedent closure, evaluated by a moving pointer.
    * Reading a dirty record ahead of the pointer (a cycle
    * back-edge, a dynamic precedent) evaluates the order segment
-   * up to it first, so cycle detection stays dynamic - lazy
-   * branches that never read a cyclic precedent never form a
-   * cycle - while static chains never recurse.
+   * up to it first, so static chains never recurse. Cycle
+   * membership is precedent-based (every cell of a strongly
+   * connected precedent component is #CYCLE!, as in Excel),
+   * computed per batch extension; dynamic cycles through
+   * INDIRECT or spill feedback are caught by the evaluating
+   * stack when evaluation traverses them.
    */
   private batch:
     | {
@@ -237,8 +251,11 @@ export class Recalculator {
   evaluateRecord(rec: CellRecord): CellValue {
     const key = cellKey(rec.sheet, rec.row, rec.col);
     if (this.evaluating.has(key)) {
-      // Cycle: mark every cell on the stack from this key onward.
-      this.cycleMembers.add(key);
+      // Provisional cycle value: the cell is mid-evaluation.
+      // Cycle membership itself comes from the precedent-graph
+      // SCC (dynamic precedents join it once recorded), never
+      // from the evaluating stack, which can contain
+      // speculative potential-anchor materializations.
       return CYCLE_ERR;
     }
     if (!rec.ast) return rec.literal;
@@ -249,9 +266,15 @@ export class Recalculator {
         // Evaluate the order segment up to this record, then read
         // its now-current value. A record behind the pointer was
         // re-dirtied mid-batch (a spill resize); evaluate it
-        // directly, its reads jumping as needed.
+        // directly, its reads jumping as needed. Cycle
+        // membership is recomputed first: claims landed
+        // mid-batch can create precedent edges (through the
+        // records they create) that the batch-start SCC missed.
         if (idx >= this.batch.pointer) this.runBatchTo(idx);
-        else this.evaluateOne(rec);
+        else {
+          this.markStaticCycles([rec]);
+          this.evaluateOne(rec);
+        }
         return rec.cached;
       }
       // A record outside the batch (a dynamic precedent, a spill
@@ -368,6 +391,7 @@ export class Recalculator {
       batch.index.set(cellKey(r.sheet, r.row, r.col), batch.order.length);
       batch.order.push(r);
     }
+    this.markStaticCycles(order);
     try {
       const idx = batch.index.get(cellKey(rec.sheet, rec.row, rec.col));
       if (idx !== undefined) this.runBatchTo(idx);
@@ -389,6 +413,174 @@ export class Recalculator {
       if (outermost) {
         this.lastOrder = batch.order;
         this.batch = undefined;
+        this.cycleMembers.clear();
+      }
+    }
+  }
+
+  /**
+   * Mark precedent-cycle members among a batch extension: cells
+   * in a strongly connected component of the precedent graph
+   * (size above one, or a self-loop) are cycle members and
+   * evaluate to #CYCLE!, as in Excel - including cycles
+   * through untaken IF branches. The graph spans the batch
+   * records' full precedent closure, clean records included:
+   * membership is a property of the precedent graph, so a
+   * member re-evaluated after its cycle partner settled is
+   * still a member. Edges resolve through spill ownership;
+   * potential-anchor ordering edges are excluded because
+   * spill coverage is dynamic. Kosaraju's algorithm with
+   * explicit stacks, so deep chains never recurse.
+   */
+  private markStaticCycles(
+    records: readonly CellRecord[],
+    excludeCoverageOwner?: string,
+    unmarkKey?: string,
+  ): void {
+    if (records.length === 0) return;
+    const version = this.graph.version;
+    // An exclusion recompute answers a different question
+    // (membership without one anchor's coverage edges), so
+    // it neither reads nor writes the cache.
+    const useCache = excludeCoverageOwner === undefined;
+    const cachedMember = (key: string): boolean | undefined => {
+      if (!useCache) return undefined;
+      const entry = this.sccCache.get(key);
+      return entry?.version === version ? entry.member : undefined;
+    };
+    if (unmarkKey !== undefined) {
+      this.cycleMembers.delete(unmarkKey);
+      this.sccCache.delete(unmarkKey);
+    }
+    // A recompute excluding one anchor's coverage edges can
+    // un-mark that anchor: its membership may rest entirely
+    // on claims its current evaluation is about to tear down
+    // (an obstructed spill claims nothing in the settled
+    // state, so edges routed through its claims vanish).
+    if (excludeCoverageOwner !== undefined) {
+      this.cycleMembers.delete(excludeCoverageOwner);
+    }
+    const nodes = new Map<string, CellRecord>();
+    const edges = new Map<string, string[]>();
+    const reverse = new Map<string, string[]>();
+    const queue: CellRecord[] = [];
+    const computed = new Set<string>();
+    for (const rec of records) {
+      const key = cellKey(rec.sheet, rec.row, rec.col);
+      const member = cachedMember(key);
+      if (member !== undefined) {
+        if (member) {
+          this.cycleMembers.add(key);
+          if (!rec.dirty) this.graph.markDirty(rec);
+        }
+        continue;
+      }
+      if (!nodes.has(key)) {
+        nodes.set(key, rec);
+        queue.push(rec);
+        computed.add(key);
+      }
+    }
+    for (const rec of queue) {
+      const key = cellKey(rec.sheet, rec.row, rec.col);
+      const targets = new Set<string>();
+      for (const precedent of this.graph.precedentRecords(rec, true)) {
+        const owner = this.spills.spillOwnerOf(
+          precedent.sheet,
+          precedent.row,
+          precedent.col,
+          precedent,
+        );
+        for (const target of [precedent, owner]) {
+          if (target?.ast === undefined) continue;
+          const tk = cellKey(target.sheet, target.row, target.col);
+          // Coverage edges of the excluded anchor do not
+          // count: the precedent record itself (a formula
+          // cell in the range) still contributes its edge.
+          if (target === owner && tk === excludeCoverageOwner) continue;
+          targets.add(tk);
+          if (!nodes.has(tk)) {
+            nodes.set(tk, target);
+            const member = cachedMember(tk);
+            if (member === undefined) {
+              queue.push(target);
+              computed.add(tk);
+            } else if (member) {
+              // Boundary node: membership already computed at
+              // this graph version. Stopping here is sound:
+              // a path from the target back to a record being
+              // computed would have put that record in the
+              // target's own closure when it was cached.
+              this.cycleMembers.add(tk);
+            }
+          }
+        }
+      }
+      edges.set(key, [...targets]);
+      for (const tk of targets) {
+        const list = reverse.get(tk);
+        if (list) list.push(key);
+        else reverse.set(tk, [key]);
+      }
+    }
+    // First pass: postorder over the precedent graph.
+    const visited = new Set<string>();
+    const postorder: string[] = [];
+    for (const start of nodes.keys()) {
+      if (visited.has(start)) continue;
+      const stack: { key: string; expanded: boolean }[] = [{ key: start, expanded: false }];
+      while (stack.length > 0) {
+        const item = stack.pop();
+        if (!item) break;
+        if (item.expanded) {
+          postorder.push(item.key);
+          continue;
+        }
+        if (visited.has(item.key)) continue;
+        visited.add(item.key);
+        stack.push({ key: item.key, expanded: true });
+        for (const next of edges.get(item.key) ?? []) {
+          if (!visited.has(next)) stack.push({ key: next, expanded: false });
+        }
+      }
+    }
+    // Second pass: components on the reversed graph.
+    const memberKeys = new Set<string>();
+    const assigned = new Set<string>();
+    for (let i = postorder.length - 1; i >= 0; i -= 1) {
+      const start = postorder[i];
+      if (!start || assigned.has(start)) continue;
+      const component: string[] = [];
+      const stack = [start];
+      assigned.add(start);
+      while (stack.length > 0) {
+        const key = stack.pop();
+        if (!key) break;
+        component.push(key);
+        for (const next of reverse.get(key) ?? []) {
+          if (!assigned.has(next)) {
+            assigned.add(next);
+            stack.push(next);
+          }
+        }
+      }
+      const selfLoop = component.length === 1 && (edges.get(start) ?? []).includes(start);
+      if (component.length > 1 || selfLoop) {
+        for (const key of component) {
+          memberKeys.add(key);
+          this.cycleMembers.add(key);
+          // A clean member's cached value predates its
+          // membership (an edge can appear when a spill claim
+          // creates the record a precedent range reads):
+          // dirty it so re-evaluation applies the cycle value.
+          const rec = nodes.get(key);
+          if (rec && !rec.dirty) this.graph.markDirty(rec);
+        }
+      }
+    }
+    if (useCache) {
+      for (const key of computed) {
+        this.sccCache.set(key, { version, member: memberKeys.has(key) });
       }
     }
   }
@@ -458,8 +650,6 @@ export class Recalculator {
   private evaluateOne(rec: CellRecord): CellValue {
     const key = cellKey(rec.sheet, rec.row, rec.col);
     if (this.evaluating.has(key)) {
-      // Cycle: mark every cell on the stack from this key onward.
-      this.cycleMembers.add(key);
       return CYCLE_ERR;
     }
     if (!rec.ast) return rec.literal;
@@ -492,12 +682,26 @@ export class Recalculator {
       const previousJson = rec.dynamicPrecedents
         ? JSON.stringify(rec.dynamicPrecedents)
         : undefined;
-      if (dynamicJson !== previousJson) {
+      const dynamicChanged = dynamicJson !== previousJson;
+      if (dynamicChanged) {
         rec.dynamicPrecedents = dynamic;
         this.graph.recordChanged(rec);
       }
-      const inCycle = this.cycleMembers.has(key);
-      if (inCycle) this.cycleMembers.delete(key);
+      // A changed dynamic precedent set can change this cell's
+      // cycle membership (an OFFSET base inside its own spill,
+      // say): recompute membership with the new precedents and
+      // the claims this evaluation landed, and re-evaluate
+      // only when membership actually changed. The set is
+      // stable on re-evaluation, so this converges in one
+      // extra round; an INDIRECT re-target that forms no
+      // cycle costs no extra evaluation.
+      const redirtyForDynamic = (): void => {
+        if (!dynamicChanged) return;
+        const wasMember = inCycle;
+        this.markStaticCycles([rec], undefined, key);
+        if (this.cycleMembers.has(key) !== wasMember) this.graph.markDirty(rec);
+      };
+      let inCycle = this.cycleMembers.has(key);
       if (result.kind === "range" && result.rows * result.cols > 1) {
         rec.cachedLambda = undefined;
         const spilled = this.spills.finishSpill(rec, result, frame, inCycle);
@@ -515,6 +719,7 @@ export class Recalculator {
         rec.dirty = false;
         this.spills.dirtyRectDependents(rec, [oldRect]);
         this.noteValueChange(rec, before, rec.cached);
+        redirtyForDynamic();
         return rec.cached;
       }
       rec.cachedLambda = undefined;
@@ -534,6 +739,7 @@ export class Recalculator {
       rec.dirty = false;
       this.spills.dirtyRectDependents(rec, [oldRect]);
       this.noteValueChange(rec, before, value);
+      redirtyForDynamic();
       return value;
     } finally {
       this.evaluator.endDynamicCollection(dynamicFrame);

@@ -565,6 +565,7 @@ export const lookupFunctions: FunctionDef[] = [
         spillRefs: [],
         names: [],
         tables: [],
+        structured: [],
       });
       return ctx.readRange(rect.sheet, rect.startRow, rect.startCol, rect.endRow, rect.endCol);
     },

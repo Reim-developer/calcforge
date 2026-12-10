@@ -70,6 +70,7 @@ export function mergePrecedents(list: readonly Precedents[]): Precedents | undef
   const spillRefs: Precedents["spillRefs"][number][] = [];
   const names: string[] = [];
   const tables: (string | undefined)[] = [];
+  const structured: Precedents["structured"][number][] = [];
   for (const p of list) {
     cells.push(...p.cells);
     ranges.push(...p.ranges);
@@ -77,6 +78,7 @@ export function mergePrecedents(list: readonly Precedents[]): Precedents | undef
     spillRefs.push(...p.spillRefs);
     names.push(...p.names);
     tables.push(...p.tables);
+    structured.push(...p.structured);
   }
   if (
     cells.length === 0 &&
@@ -84,11 +86,12 @@ export function mergePrecedents(list: readonly Precedents[]): Precedents | undef
     ranges3d.length === 0 &&
     spillRefs.length === 0 &&
     names.length === 0 &&
-    tables.length === 0
+    tables.length === 0 &&
+    structured.length === 0
   ) {
     return undefined;
   }
-  return { cells, ranges, ranges3d, spillRefs, names, tables };
+  return { cells, ranges, ranges3d, spillRefs, names, tables, structured };
 }
 
 /** Sheets of cell records, in sheet order. */

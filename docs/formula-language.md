@@ -185,7 +185,11 @@ Division by zero yields `#DIV/0!`. `0^negative` yields `#DIV/0!`.
 Operations producing NaN or infinity yield `#NUM!`. A formula that
 fails to parse yields `#NAME?`. An unknown function name yields
 `#NAME?`. A circular reference yields `#CYCLE!` in every cell of
-the cycle.
+the cycle. Circularity is determined from precedents, as in
+Excel: a cycle through an untaken `IF` branch is still a cycle,
+and a cycle through `INDIRECT` or through a spill's own
+rectangle is a cycle once evaluation traverses it. Cells
+downstream of a cycle read `#CYCLE!` as an ordinary error value.
 
 ### 4.3 Name resolution
 

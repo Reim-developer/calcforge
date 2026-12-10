@@ -23,7 +23,15 @@ import {
   type CellRecord,
   type CellStore,
 } from "@/engine/cell-store";
-import { tableBodyContains, tableContains, totalsRowOf, type TableModel } from "@/engine/tables";
+import {
+  dataEndRow,
+  dataStartRow,
+  tableBodyContains,
+  tableColumnIndex,
+  tableContains,
+  totalsRowOf,
+  type TableModel,
+} from "@/engine/tables";
 import type { FunctionRegistry } from "@/functions/registry";
 
 /** Table lookup the graph needs for structured-reference dependencies. */
@@ -99,6 +107,24 @@ export class DependencyGraph {
   private dirtyAnchors = false;
   /** True once any formula contains a volatile function. */
   private volatileSeen = false;
+  /**
+   * Precedent-graph version: bumped whenever precedent edges
+   * can change (formula writes, dynamic precedent changes,
+   * spill claim changes, index rebuilds). Cycle-membership
+   * caching keys on it; value changes and dirtying do not
+   * bump it, because membership is a property of the edges.
+   */
+  private graphVersion = 0;
+
+  /** Current precedent-graph version (see graphVersion). */
+  get version(): number {
+    return this.graphVersion;
+  }
+
+  /** Note that precedent edges may have changed. */
+  bumpVersion(): void {
+    this.graphVersion += 1;
+  }
 
   constructor(
     private readonly store: CellStore,
@@ -137,6 +163,7 @@ export class DependencyGraph {
    * record instead of rebuilding the whole index per write.
    */
   recordChanged(rec: CellRecord): void {
+    this.bumpVersion();
     if (!this.dependentsIndex) return;
     const old = this.expandedPrecedents.get(rec);
     if (old) {
@@ -350,6 +377,7 @@ export class DependencyGraph {
   }
 
   private buildIndex(): void {
+    this.bumpVersion();
     this.dependentsIndex = new Map();
     this.rangeBuckets = new Map();
     this.wideRanges = new Map();
@@ -600,7 +628,7 @@ export class DependencyGraph {
    * these records iteratively, so dependency chains of any length
    * evaluate without growing the host stack.
    */
-  precedentRecords(rec: CellRecord): CellRecord[] {
+  precedentRecords(rec: CellRecord, precise = false): CellRecord[] {
     this.ensureIndex();
     const p = this.expandedPrecedents.get(rec);
     if (!p) return [];
@@ -630,14 +658,101 @@ export class DependencyGraph {
       const span = this.store.sheetSpan(r3.sheetFrom, r3.sheetTo);
       if (span) for (const sheet of span) addRect(sheet, r3.range);
     }
-    for (const tableName of p.tables) {
-      const t = this.tables.resolve(tableName, rec.sheet, rec.row, rec.col);
-      if (!t) continue;
-      for (const other of this.store.recordsOf(t.sheet)) {
-        if (tableContains(t, other.row, other.col)) add(other);
+    if (precise) {
+      // Cycle membership needs the rectangle each structured
+      // reference actually reads: whole-table expansion would
+      // make a totals-row SUBTOTAL over a data column its own
+      // precedent. Unresolvable references read nothing (they
+      // evaluate to an error); table existence changes still
+      // dirty dependents through the tables list.
+      for (const ref of p.structured) {
+        const rect = this.resolveStructuredRect(rec, ref);
+        if (rect) addRect(rect.sheet ?? rec.sheet, rect);
+      }
+    } else {
+      for (const tableName of p.tables) {
+        const t = this.tables.resolve(tableName, rec.sheet, rec.row, rec.col);
+        if (!t) continue;
+        for (const other of this.store.recordsOf(t.sheet)) {
+          if (tableContains(t, other.row, other.col)) add(other);
+        }
       }
     }
     return [...out.values()];
+  }
+
+  /**
+   * The rectangle a structured reference reads, mirroring the
+   * table engine's resolution: column span from the named
+   * columns, row band from the specifiers (the last band wins;
+   * this-row pins the referencing cell's row).
+   */
+  private resolveStructuredRect(
+    rec: CellRecord,
+    ref: Precedents["structured"][number],
+  ): RangeCoord | undefined {
+    const model = this.tables.resolve(ref.table, rec.sheet, rec.row, rec.col);
+    if (!model) return undefined;
+    let startCol = model.startCol;
+    let endCol = model.endCol;
+    if (ref.columnFrom !== undefined) {
+      const fromIdx = tableColumnIndex(model, ref.columnFrom);
+      if (fromIdx === undefined) return undefined;
+      const toIdx = ref.columnTo !== undefined ? tableColumnIndex(model, ref.columnTo) : fromIdx;
+      if (toIdx === undefined) return undefined;
+      startCol = model.startCol + Math.min(fromIdx, toIdx);
+      endCol = model.startCol + Math.max(fromIdx, toIdx);
+    }
+    const bodyStart = dataStartRow(model);
+    const bodyEnd = dataEndRow(model);
+    let startRow = bodyStart;
+    let endRow = bodyEnd;
+    for (const spec of ref.specifiers) {
+      switch (spec) {
+        case "all":
+          startRow = model.startRow;
+          endRow = model.endRow;
+          break;
+        case "data":
+          startRow = bodyStart;
+          endRow = bodyEnd;
+          break;
+        case "headers":
+          if (!model.headerRow) return undefined;
+          startRow = model.startRow;
+          endRow = model.startRow;
+          break;
+        case "totals": {
+          const totals = totalsRowOf(model);
+          if (totals === undefined) return undefined;
+          startRow = totals;
+          endRow = totals;
+          break;
+        }
+        case "thisrow":
+          break;
+      }
+    }
+    if (ref.specifiers.includes("thisrow")) {
+      const totals = totalsRowOf(model);
+      if (rec.row >= bodyStart && rec.row <= bodyEnd) {
+        startRow = rec.row;
+        endRow = rec.row;
+      } else if (totals !== undefined && rec.row === totals) {
+        startRow = totals;
+        endRow = totals;
+      } else {
+        return undefined;
+      }
+    }
+    if (endRow < startRow) return undefined;
+    return {
+      sheet: model.sheet,
+      startRow: startRow as never,
+      startCol: startCol as never,
+      endRow: endRow as never,
+      endCol: endCol as never,
+    };
   }
 
   /**
