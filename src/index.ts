@@ -76,7 +76,6 @@ export {
 } from "@/engine/types";
 export {
   defaultRegistry,
-  Sheet,
   Workbook,
   WorkbookBuilder,
   type WorkbookOptions,
@@ -99,4 +98,5 @@ export {
 } from "@/xlsx/xlsx";
 export { ZipError } from "@/xlsx/zip";
 export { workbookToXlsx } from "@/xlsx/write";
+export { Sheet } from "@/engine/sheet";
 export type { SheetSnapshot, SnapshotCell, WorkbookSnapshot } from "@/engine/workbook";
