@@ -164,6 +164,9 @@ export class Workbook implements WorkbookReader {
         rebuildWatch: (records) => {
           this.spills.rebuildWatch(records);
         },
+        refreshWatcher: (rec) => {
+          this.spills.refreshWatcher(rec);
+        },
         inAttemptRect: (owner, r, c) => this.spills.inAttemptRect(owner, r, c),
         forEachRectCell: (rec, rect, fn) => {
           this.spills.forEachRectCell(rec, rect, fn);
@@ -194,6 +197,8 @@ export class Workbook implements WorkbookReader {
       {
         evaluateCell: (sheet, r, c) => this.recalc.getCellValue(sheet, r, c),
         isEvaluating: (sheet, r, c) => this.recalc.isEvaluating(sheet, r, c),
+        isInBatchAhead: (rec) => this.recalc.isInBatchAhead(rec),
+        potentialAnchors: (sheet) => this.recalc.potentialAnchors(sheet),
       },
     );
     this.recalc = new Recalculator(
@@ -425,6 +430,7 @@ export class Workbook implements WorkbookReader {
     rec.literal = toCellValue(value);
     rec.cached = rec.literal;
     rec.dirty = false;
+    this.graph.recordChanged(rec);
     this.spills.dirtyRectDependents(rec, [oldRect]);
     this.graph.markDependentsDirty(sheet, coord.row, coord.col);
     this.tablesEngine.applyTableWriteEffects(
@@ -463,7 +469,7 @@ export class Workbook implements WorkbookReader {
       rec.volatile = false;
     }
     this.graph.markDirty(rec);
-    this.graph.invalidateIndex();
+    this.graph.recordChanged(rec);
     this.spills.dirtyRectDependents(rec, [oldRect]);
     this.graph.markDependentsDirty(sheet, coord.row, coord.col);
     this.tablesEngine.applyTableWriteEffects(sheet, coord.row, coord.col, true);

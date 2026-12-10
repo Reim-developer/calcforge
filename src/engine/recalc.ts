@@ -4,15 +4,21 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 /**
- * Recalculation: lazy depth-first evaluation with cycle detection.
+ * Recalculation: iterative batch evaluation with cycle detection.
  *
- * Evaluating a formula cell recursively evaluates its precedents
- * first. A cell currently on the evaluation stack that is reached
- * again forms a cycle; every cell in the cycle receives #CYCLE!.
- * Dirty cells re-evaluate lazily on next read, or eagerly via
- * recalculate(). Reads project spilled values through the spill
- * manager and materialize table totals cells through the table
- * engine.
+ * A dirty formula cell evaluates through a batch: its precedent
+ * closure is ordered topologically with an explicit stack and
+ * evaluated by a moving pointer, so dependency chains of any
+ * length evaluate without growing the host stack. Cycle
+ * detection stays dynamic: a cell on the evaluation stack that
+ * is reached again forms a cycle, and every cell in the cycle
+ * receives #CYCLE!. Spill claims and value changes during a
+ * batch re-dirty records that already evaluated; rounds repeat
+ * until the batch is clean, and a spill feedback loop that
+ * never converges resolves to #CYCLE!. Dirty cells re-evaluate
+ * lazily on next read, or eagerly via recalculate(). Reads
+ * project spilled values through the spill manager and
+ * materialize table totals cells through the table engine.
  */
 import { cellKey, type CellCoord } from "@/parser/address";
 import type { Node } from "@/parser/ast";
@@ -43,12 +49,52 @@ export interface TablesReader {
   totalsValueAt(sheet: string, r: number, c: number): CellValue | undefined;
 }
 
+/**
+ * Structural equality of cell values for change propagation.
+ * Spill anchors compare by their stored top-left value; spill
+ * rectangle changes propagate through dirtyRectDependents.
+ */
+function cellValuesEqual(a: CellValue, b: CellValue): boolean {
+  switch (a.kind) {
+    case "empty":
+      return b.kind === "empty";
+    case "number":
+      return b.kind === "number" && Object.is(a.value, b.value);
+    case "string":
+      return b.kind === "string" && a.value === b.value;
+    case "boolean":
+      return b.kind === "boolean" && a.value === b.value;
+    case "error":
+      return b.kind === "error" && a.code === b.code;
+  }
+}
+
 export class Recalculator {
   /** Evaluation stack for cycle detection: keys currently evaluating. */
   private readonly evaluating = new Set<string>();
   /** Per-evaluation read sets, for spill-cycle detection. */
   private readonly readFrames: Set<string>[] = [];
   private readonly cycleMembers = new Set<string>();
+  /**
+   * The current iterative evaluation batch: a topological order
+   * over the precedent closure, evaluated by a moving pointer.
+   * Reading a dirty record ahead of the pointer (a cycle
+   * back-edge, a dynamic precedent) evaluates the order segment
+   * up to it first, so cycle detection stays dynamic - lazy
+   * branches that never read a cyclic precedent never form a
+   * cycle - while static chains never recurse.
+   */
+  private batch:
+    | {
+        order: CellRecord[];
+        index: Map<string, number>;
+        pointer: number;
+        /** Per-sheet dirty array-capable anchors, snapshotted lazily. */
+        anchorCache: Map<string, CellRecord[]>;
+      }
+    | undefined;
+  /** Order of the most recently completed outermost batch. */
+  private lastOrder: CellRecord[] = [];
 
   constructor(
     private readonly store: CellStore,
@@ -63,6 +109,16 @@ export class Recalculator {
   /** Whether a cell is currently on the evaluation stack. */
   isEvaluating(sheet: string, r: number, c: number): boolean {
     return this.evaluating.has(cellKey(sheet, r, c));
+  }
+
+  /**
+   * Whether a record is scheduled later in the current batch and
+   * has not started evaluating yet.
+   */
+  isInBatchAhead(rec: CellRecord): boolean {
+    if (!this.batch) return false;
+    const idx = this.batch.index.get(cellKey(rec.sheet, rec.row, rec.col));
+    return idx !== undefined && idx >= this.batch.pointer;
   }
 
   getCellValue(sheet: string, r: number, c: number): CellValue {
@@ -166,6 +222,15 @@ export class Recalculator {
     return makeRange(rows, cols, values, startRow, startCol, sheet);
   }
 
+  /**
+   * Evaluate a dirty formula record. Static precedents are ordered
+   * topologically with an explicit stack and evaluated first, so a
+   * dependency chain of any length evaluates iteratively instead
+   * of recursing through getCellValue until the host stack
+   * overflows. A RangeError escaping evaluation (a dynamic
+   * precedent chain deeper than the host stack) degrades the cell
+   * to #CALC! rather than crashing the host.
+   */
   evaluateRecord(rec: CellRecord): CellValue {
     const key = cellKey(rec.sheet, rec.row, rec.col);
     if (this.evaluating.has(key)) {
@@ -174,6 +239,228 @@ export class Recalculator {
       return CYCLE_ERR;
     }
     if (!rec.ast) return rec.literal;
+    if (!rec.dirty) return rec.cached;
+    if (this.batch) {
+      const idx = this.batch.index.get(key);
+      if (idx !== undefined) {
+        // Evaluate the order segment up to this record, then read
+        // its now-current value. A record behind the pointer was
+        // re-dirtied mid-batch (a spill resize); evaluate it
+        // directly, its reads jumping as needed.
+        if (idx >= this.batch.pointer) this.runBatchTo(idx);
+        else this.evaluateOne(rec);
+        return rec.cached;
+      }
+      // A record outside the batch (a dynamic precedent, a spill
+      // anchor materializing on read): extend the batch with its
+      // own precedent closure so its static chain still evaluates
+      // iteratively.
+      return this.evaluateBatch(rec);
+    }
+    // A spill claim during the batch can re-dirty records after
+    // they evaluated (an anchor materialized over a coordinate
+    // they read, or a precedent's value changed). Re-run rounds
+    // over the batch until every record in it is clean; claims
+    // converge because a re-evaluation reads the now-materialized
+    // spill. A spill feedback loop (an anchor whose spill feeds
+    // its own precedents) never converges: after the round cap
+    // the still-dirty records are cycles.
+    let value = this.evaluateBatch(rec);
+    const seen = new Map<string, CellRecord>();
+    const collect = (): void => {
+      for (const r of this.lastOrder) seen.set(cellKey(r.sheet, r.row, r.col), r);
+    };
+    collect();
+    for (let round = 0; round < 1000; round += 1) {
+      // Dirty records that can still affect this evaluation:
+      // records from the batch itself, plus array-capable
+      // anchors dirtied mid-batch whose spills may cover
+      // coordinates batch records read.
+      const dirty = [...this.store.allRecords()].filter(
+        (r) =>
+          r.ast !== undefined &&
+          r.dirty &&
+          (seen.has(cellKey(r.sheet, r.row, r.col)) || this.evaluator.couldReturnArray(r.ast)),
+      );
+      if (dirty.length === 0) break;
+      if (round === 999) {
+        for (const r of dirty) {
+          const attempt = r.spillAttempt;
+          const oldRect = r.spill ?? r.spillAttempt;
+          this.spills.teardownSpill(r);
+          r.cached = CYCLE_ERR;
+          r.cachedLambda = undefined;
+          r.dirty = false;
+          if (attempt && attempt.rows * attempt.cols > 1) {
+            // An anchor in the feedback loop: its spill cells
+            // read #CYCLE!, as in finishSpill's cycle path.
+            r.spillAttempt = attempt;
+            r.spillCycle = true;
+            this.spills.claimSpillCells(r, attempt);
+            this.spills.dirtyRectDependents(r, [oldRect, attempt]);
+          } else {
+            r.spillAttempt = undefined;
+            this.spills.dirtyRectDependents(r, [oldRect]);
+          }
+        }
+        value = rec.cached;
+        break;
+      }
+      for (const r of dirty) {
+        if (!r.dirty) continue;
+        this.evaluateBatch(r);
+        collect();
+      }
+      value = rec.cached;
+    }
+    return value;
+  }
+
+  /** Evaluate batch records in order up to and including an index. */
+  private runBatchTo(upto: number): void {
+    const batch = this.batch;
+    if (!batch) return;
+    while (batch.pointer <= upto && batch.pointer < batch.order.length) {
+      const r = batch.order[batch.pointer];
+      batch.pointer += 1;
+      if (r?.ast !== undefined && r.dirty) this.evaluateOne(r);
+    }
+  }
+
+  /** Order and evaluate a record's precedent closure iteratively. */
+  private evaluateBatch(rec: CellRecord): CellValue {
+    const outermost = this.batch === undefined;
+    if (outermost) {
+      this.batch = { order: [], index: new Map(), pointer: 0, anchorCache: new Map() };
+    }
+    const batch = this.batch;
+    if (!batch) return rec.cached;
+    // Post-order over the precedent closure. Back-edges (cycle
+    // edges) are ignored for ordering; cycle detection happens
+    // dynamically when evaluation actually traverses them.
+    const order: CellRecord[] = [];
+    const state = new Map<string, "visiting" | "done">();
+    const stack: { rec: CellRecord; expanded: boolean }[] = [{ rec, expanded: false }];
+    while (stack.length > 0) {
+      const item = stack.pop();
+      if (!item) break;
+      const k = cellKey(item.rec.sheet, item.rec.row, item.rec.col);
+      if (item.expanded) {
+        state.set(k, "done");
+        order.push(item.rec);
+        continue;
+      }
+      if (state.has(k) || batch.index.has(k)) continue;
+      state.set(k, "visiting");
+      stack.push({ rec: item.rec, expanded: true });
+      for (const precedent of this.precedentRecordsOf(item.rec)) {
+        const pk = cellKey(precedent.sheet, precedent.row, precedent.col);
+        if (state.has(pk) || batch.index.has(pk)) continue;
+        if (precedent.ast !== undefined && precedent.dirty) {
+          stack.push({ rec: precedent, expanded: false });
+        }
+      }
+    }
+    for (const r of order) {
+      batch.index.set(cellKey(r.sheet, r.row, r.col), batch.order.length);
+      batch.order.push(r);
+    }
+    try {
+      const idx = batch.index.get(cellKey(rec.sheet, rec.row, rec.col));
+      if (idx !== undefined) this.runBatchTo(idx);
+      if (outermost) {
+        // Drain any records appended by batch extensions.
+        while (batch.pointer < batch.order.length) {
+          this.runBatchTo(batch.order.length - 1);
+        }
+      }
+      return rec.cached;
+    } catch (error) {
+      if (error instanceof RangeError && outermost) {
+        rec.cached = CALC_ERR;
+        rec.dirty = false;
+        return CALC_ERR;
+      }
+      throw error;
+    } finally {
+      if (outermost) {
+        this.lastOrder = batch.order;
+        this.batch = undefined;
+      }
+    }
+  }
+
+  /**
+   * Precedent records for ordering: the graph's expanded
+   * precedents, resolved through spill ownership, plus potential
+   * spill anchors - dirty array-capable formulas above-left of a
+   * coordinate this formula reads, whose spills may cover it.
+   * Ordering anchors before readers lets spill claims land before
+   * the read; back-edges (an anchor depending on its reader) are
+   * ignored for ordering and resolve through re-evaluation
+   * rounds, diverging only for genuine spill cycles.
+   */
+  private precedentRecordsOf(rec: CellRecord): CellRecord[] {
+    const out = new Map<string, CellRecord>();
+    const add = (target: CellRecord | undefined): void => {
+      if (target) out.set(cellKey(target.sheet, target.row, target.col), target);
+    };
+    for (const precedent of this.graph.precedentRecords(rec)) {
+      add(precedent);
+      add(this.spills.spillOwnerOf(precedent.sheet, precedent.row, precedent.col, precedent));
+    }
+    const { cells, rects } = this.graph.readCoords(rec);
+    const addAnchors = (sheet: string, row: number, col: number): void => {
+      add(this.spills.spillOwnerOf(sheet, row, col, undefined));
+      for (const anchor of this.potentialAnchors(sheet)) {
+        if (anchor === rec) continue;
+        if (anchor.row <= row && anchor.col <= col) add(anchor);
+      }
+    };
+    for (const cell of cells) addAnchors(cell.sheet, cell.row, cell.col);
+    for (const rect of rects) addAnchors(rect.sheet, rect.endRow, rect.endCol);
+    return [...out.values()];
+  }
+
+  /**
+   * Dirty array-capable formula records on a sheet, snapshotted
+   * once per batch. Anchors evaluated since the snapshot stay in
+   * the list; ordering skips clean precedents. Outside a batch
+   * the list is computed fresh.
+   */
+  potentialAnchors(sheet: string): CellRecord[] {
+    const batch = this.batch;
+    if (batch) {
+      let anchors = batch.anchorCache.get(sheet);
+      if (!anchors) {
+        anchors = this.computePotentialAnchors(sheet);
+        batch.anchorCache.set(sheet, anchors);
+      }
+      return anchors;
+    }
+    return this.computePotentialAnchors(sheet);
+  }
+
+  private computePotentialAnchors(sheet: string): CellRecord[] {
+    const anchors: CellRecord[] = [];
+    for (const other of this.store.recordsOf(sheet)) {
+      if (other.ast !== undefined && other.dirty && this.evaluator.couldReturnArray(other.ast)) {
+        anchors.push(other);
+      }
+    }
+    return anchors;
+  }
+
+  /** Evaluate one record whose precedents are already current. */
+  private evaluateOne(rec: CellRecord): CellValue {
+    const key = cellKey(rec.sheet, rec.row, rec.col);
+    if (this.evaluating.has(key)) {
+      // Cycle: mark every cell on the stack from this key onward.
+      this.cycleMembers.add(key);
+      return CYCLE_ERR;
+    }
+    if (!rec.ast) return rec.literal;
+    const before = rec.cached;
     this.evaluating.add(key);
     const frame = new Set<string>();
     this.readFrames.push(frame);
@@ -192,6 +479,7 @@ export class Recalculator {
       if (dynamicFrame.volatileInvoked && !rec.volatile) {
         rec.volatile = true;
         this.graph.noteVolatile();
+        this.graph.recordChanged(rec);
       }
       // Dynamic precedents (INDIRECT/OFFSET targets) replace the
       // previous evaluation's set; a changed set re-derives the
@@ -203,13 +491,15 @@ export class Recalculator {
         : undefined;
       if (dynamicJson !== previousJson) {
         rec.dynamicPrecedents = dynamic;
-        this.graph.invalidateIndex();
+        this.graph.recordChanged(rec);
       }
       const inCycle = this.cycleMembers.has(key);
       if (inCycle) this.cycleMembers.delete(key);
       if (result.kind === "range" && result.rows * result.cols > 1) {
         rec.cachedLambda = undefined;
-        return this.spills.finishSpill(rec, result, frame, inCycle);
+        const spilled = this.spills.finishSpill(rec, result, frame, inCycle);
+        this.noteValueChange(rec, before, spilled);
+        return spilled;
       }
       const oldRect = rec.spill ?? rec.spillAttempt;
       this.spills.teardownSpill(rec);
@@ -221,6 +511,7 @@ export class Recalculator {
         rec.cached = inCycle ? CYCLE_ERR : CALC_ERR;
         rec.dirty = false;
         this.spills.dirtyRectDependents(rec, [oldRect]);
+        this.noteValueChange(rec, before, rec.cached);
         return rec.cached;
       }
       rec.cachedLambda = undefined;
@@ -234,6 +525,7 @@ export class Recalculator {
       rec.cached = value;
       rec.dirty = false;
       this.spills.dirtyRectDependents(rec, [oldRect]);
+      this.noteValueChange(rec, before, value);
       return value;
     } finally {
       this.evaluator.endDynamicCollection(dynamicFrame);
@@ -242,12 +534,37 @@ export class Recalculator {
     }
   }
 
+  /**
+   * When an evaluation changes a cell's value, dependents that
+   * already evaluated against the old value (spill readers ahead
+   * of an anchor in batch order) must re-evaluate. Dependents
+   * still dirty are unaffected: dirty propagation stops at them.
+   */
+  private noteValueChange(rec: CellRecord, before: CellValue, after: CellValue): void {
+    if (cellValuesEqual(before, after)) return;
+    this.graph.markDependentsDirty(
+      rec.sheet,
+      rec.row,
+      rec.col,
+      cellKey(rec.sheet, rec.row, rec.col),
+    );
+  }
+
   /** Evaluate every dirty formula cell, volatile-affected included. */
   recalculate(): void {
     this.graph.dirtyAnchorsPending = true;
     this.graph.dirtyVolatileAffected();
-    for (const rec of this.store.allRecords()) {
-      if (rec.ast !== undefined && rec.dirty) this.evaluateRecord(rec);
+    // Spill claims during a pass can dirty records already passed;
+    // repeat until a pass finds nothing dirty.
+    for (let pass = 0; pass < 100; pass += 1) {
+      let anyDirty = false;
+      for (const rec of this.store.allRecords()) {
+        if (rec.ast !== undefined && rec.dirty) {
+          anyDirty = true;
+          this.evaluateRecord(rec);
+        }
+      }
+      if (!anyDirty) break;
     }
   }
 
@@ -271,7 +588,15 @@ export class Recalculator {
       this.nowFn,
       this.randomFn,
     );
-    const result = this.evaluator.evaluate(ast, ctx);
+    let result: EvalValue;
+    try {
+      result = this.evaluator.evaluate(ast, ctx);
+    } catch (error) {
+      // A dynamic precedent chain deeper than the host stack
+      // degrades to #CALC! instead of crashing the host.
+      if (error instanceof RangeError) return CALC_ERR;
+      throw error;
+    }
     if (result.kind === "lambda") return CALC_ERR;
     const value = scalarize(result, origin.row, origin.col);
     // Same materialization as a stored formula result: an empty

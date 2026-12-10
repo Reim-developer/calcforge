@@ -41,6 +41,18 @@ export interface CellEvaluator {
   evaluateCell(sheet: string, r: number, c: number): CellValue;
   /** Whether a cell is currently on the evaluation stack. */
   isEvaluating(sheet: string, r: number, c: number): boolean;
+  /**
+   * Whether a record is already scheduled later in the current
+   * evaluation batch. Such anchors evaluate in dependency order;
+   * evaluating them early only nests the batch. Their spill
+   * claims dirty readers, which then re-evaluate.
+   */
+  isInBatchAhead(rec: CellRecord): boolean;
+  /**
+   * Dirty array-capable formula records on a sheet (potential
+   * spill anchors), snapshotted per evaluation batch.
+   */
+  potentialAnchors(sheet: string): CellRecord[];
 }
 
 /** Computed table totals values, which obstruct spills. */
@@ -70,6 +82,13 @@ export class SpillManager implements SpillWatchProvider {
     );
   }
 
+  refreshWatcher(rec: CellRecord): void {
+    this.watch = this.watch.filter((r) => r !== rec);
+    if (rec.spillAttempt !== undefined || rec.spill !== undefined) {
+      this.watch.push(rec);
+    }
+  }
+
   dirtyWatchersIntersecting(sheet: string, rect: MergeRect): void {
     for (const rec of this.watch) {
       if (rec.sheet !== sheet) continue;
@@ -83,6 +102,7 @@ export class SpillManager implements SpillWatchProvider {
       };
       if (rectsOverlap(spillRect, rect)) {
         this.graph.markDirty(rec);
+        this.graph.markDependentsDirty(rec.sheet, rec.row, rec.col);
       }
     }
   }
@@ -134,14 +154,13 @@ export class SpillManager implements SpillWatchProvider {
   /** Evaluate dirty formula cells that could spill over (r, c). */
   evaluatePotentialAnchors(sheet: string, r: number, c: number): void {
     if (!this.graph.dirtyAnchorsPending) return;
-    const sheetMap = this.store.sheetMap(sheet);
-    if (!sheetMap) return;
     const anchors: CellRecord[] = [];
-    for (const rec of sheetMap.values()) {
-      if (rec.ast === undefined || !rec.dirty) continue;
+    for (const rec of this.evaluator.potentialAnchors(sheet)) {
+      if (!rec.dirty) continue;
       if (rec.row > r || rec.col > c) continue;
       if (rec.row === r && rec.col === c) continue;
       if (this.evaluator.isEvaluating(rec.sheet, rec.row, rec.col)) continue;
+      if (this.evaluator.isInBatchAhead(rec)) continue;
       anchors.push(rec);
     }
     anchors.sort((a, b) => a.row - b.row || a.col - b.col);
@@ -150,10 +169,12 @@ export class SpillManager implements SpillWatchProvider {
         this.evaluator.evaluateCell(anchor.sheet, anchor.row, anchor.col);
       }
     }
-    // Anchors evaluated above are clean now; only volatile formulas
-    // can spill differently on the next read. Other sheets may still
-    // hold dirty anchors, so rescan cheaply via the flag recompute.
-    this.graph.dirtyAnchorsPending = this.graph.anyDirtyAnchor();
+    // Anchors evaluated above are clean now. Anchors dirtied
+    // mid-batch beyond the snapshot re-enter through
+    // re-evaluation rounds, whose claims dirty their readers.
+    this.graph.dirtyAnchorsPending = this.evaluator
+      .potentialAnchors(sheet)
+      .some((rec) => rec.dirty);
   }
 
   /** Visit every cell of a spill rectangle except the anchor itself. */

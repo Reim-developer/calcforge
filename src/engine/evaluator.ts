@@ -5,6 +5,7 @@
  */
 import { normalizeRange, parseA1, parseR1C1, type RangeCoord } from "@/parser/address";
 import type { BinaryOp, LambdaParam, Node, Precedents } from "@/parser/ast";
+import { letShape } from "@/parser/ast";
 import {
   arithmetic,
   broadcastPick,
@@ -97,9 +98,48 @@ export interface DynamicFrame {
   volatileInvoked: boolean;
 }
 
+/** Registry functions whose results are arrays (dynamic arrays). */
+const ARRAY_RESULT_FUNCTIONS: ReadonlySet<string> = new Set([
+  "SEQUENCE",
+  "RANDARRAY",
+  "FILTER",
+  "SORT",
+  "SORTBY",
+  "UNIQUE",
+  "TAKE",
+  "DROP",
+  "HSTACK",
+  "VSTACK",
+  "TRANSPOSE",
+  "MAP",
+  "SCAN",
+  "BYROW",
+  "BYCOL",
+  "MAKEARRAY",
+  "TEXTSPLIT",
+  "INDEX",
+  "OFFSET",
+  "INDIRECT",
+  "XLOOKUP",
+  "REDUCE",
+]);
+
+/** Functions returning one of their branch arguments. */
+const BRANCH_FUNCTIONS: ReadonlySet<string> = new Set([
+  "IF",
+  "IFS",
+  "CHOOSE",
+  "SWITCH",
+  "IFERROR",
+  "IFNA",
+]);
+
 export class Evaluator {
   /** Stack of dynamic-collection frames, one per cell evaluation. */
   private readonly dynamicStack: DynamicFrame[] = [];
+
+  /** Memoized couldReturnArray results, keyed by AST node. */
+  private readonly arrayCapableCache = new WeakMap<Node, boolean>();
 
   private readonly resolver: ReferenceResolver;
 
@@ -108,6 +148,62 @@ export class Evaluator {
     private readonly registry: FunctionRegistry,
   ) {
     this.resolver = new ReferenceResolver(reader, (node, ctx) => this.evaluate(node, ctx));
+  }
+
+  /**
+   * Whether a formula can evaluate to a multi-cell array (and so
+   * spill). Static and conservative: scalar-known registry
+   * functions are scalar, unknown call names (named lambdas,
+   * custom functions) may return arrays, and operators broadcast
+   * array operands. Used to order potential spill anchors before
+   * the cells that might read their projections.
+   */
+  couldReturnArray(node: Node): boolean {
+    const cached = this.arrayCapableCache.get(node);
+    if (cached !== undefined) return cached;
+    const result = this.computeCouldReturnArray(node);
+    this.arrayCapableCache.set(node, result);
+    return result;
+  }
+
+  private computeCouldReturnArray(node: Node): boolean {
+    switch (node.type) {
+      case "array":
+      case "range":
+      case "range3d":
+      case "spillref":
+      case "structuredref":
+      case "name":
+      case "intersect":
+      case "invoke":
+        return true;
+      case "literal":
+      case "reference":
+      case "missing":
+      case "error":
+        return false;
+      case "union":
+        return node.parts.some((part) => this.couldReturnArray(part));
+      case "unary":
+        return this.couldReturnArray(node.operand);
+      case "binary":
+        return this.couldReturnArray(node.left) || this.couldReturnArray(node.right);
+      case "call": {
+        const name = node.name.toUpperCase();
+        if (name === "LAMBDA") return false;
+        if (name === "LET") {
+          const shape = letShape(node.args);
+          return shape ? this.couldReturnArray(shape.body) : true;
+        }
+        if (ARRAY_RESULT_FUNCTIONS.has(name)) return true;
+        if (BRANCH_FUNCTIONS.has(name)) {
+          return node.args.slice(1).some((arg) => this.couldReturnArray(arg));
+        }
+        // Unknown names resolve to named lambdas or custom
+        // functions, whose results may be arrays.
+        return !this.registry.has(name);
+      }
+    }
   }
 
   /** Begin collecting dynamic precedents for one cell evaluation. */

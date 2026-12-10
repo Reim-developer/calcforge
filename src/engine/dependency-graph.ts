@@ -52,6 +52,8 @@ export interface SpillWatchProvider {
   watchers(): readonly CellRecord[];
   /** Rebuild the watch list from the given records. */
   rebuildWatch(records: Iterable<CellRecord>): void;
+  /** Refresh one record's watch membership after it changes. */
+  refreshWatcher(rec: CellRecord): void;
   /** Whether a cell lies inside an anchor's attempted spill rectangle. */
   inAttemptRect(owner: CellRecord, r: number, c: number): boolean;
   /** Visit every cell of a spill rectangle except the anchor itself. */
@@ -62,10 +64,29 @@ export interface SpillWatchProvider {
   ): void;
 }
 
+/** One indexed range precedent: a dependent record and its rectangle. */
+interface RangeEntry {
+  readonly rec: CellRecord;
+  readonly startRow: number;
+  readonly endRow: number;
+  readonly startCol: number;
+  readonly endCol: number;
+}
+
+/** Ranges taller than this index in the wide list, not row buckets. */
+const RANGE_BUCKET_MAX_HEIGHT = 64;
+
 export class DependencyGraph {
   /** Lazily built dependents index; invalidated when formulas change. */
   private dependentsIndex: Map<string, CellRecord[]> | undefined;
-  private rangeDependents: CellRecord[] = [];
+  /** Range precedents bucketed by sheet and start row (narrow ranges). */
+  private rangeBuckets = new Map<string, Map<number, RangeEntry[]>>();
+  /** Range precedents taller than the bucket height, by sheet. */
+  private wideRanges = new Map<string, RangeEntry[]>();
+  /** Records with 3D range precedents (scanned; spans resolve live). */
+  private range3dDependents: CellRecord[] = [];
+  /** Records with structured-reference precedents (scanned). */
+  private tableDependents: CellRecord[] = [];
   /** Per-record precedents expanded through named lambdas (index build). */
   private expandedPrecedents = new Map<CellRecord, Precedents | undefined>();
   /** Per-record: a referenced named lambda has a volatile body. */
@@ -106,6 +127,141 @@ export class DependencyGraph {
   /** Drop the dependents index; it rebuilds on next use. */
   invalidateIndex(): void {
     this.dependentsIndex = undefined;
+  }
+
+  /**
+   * Update the dependents index for one changed record in place:
+   * remove its old precedent entries, index its new precedents,
+   * and propagate any volatility change to its dependents. This
+   * keeps repeated setFormula calls proportional to the changed
+   * record instead of rebuilding the whole index per write.
+   */
+  recordChanged(rec: CellRecord): void {
+    if (!this.dependentsIndex) return;
+    const old = this.expandedPrecedents.get(rec);
+    if (old) {
+      for (const cell of old.cells) {
+        const key = cellKey(
+          this.canonicalSheet(cell.sheet ?? rec.sheet),
+          cell.coord.row,
+          cell.coord.col,
+        );
+        const list = this.dependentsIndex.get(key);
+        if (list) {
+          const at = list.indexOf(rec);
+          if (at >= 0) list.splice(at, 1);
+          if (list.length === 0) this.dependentsIndex.delete(key);
+        }
+      }
+      this.removeRangeEntries(rec, old.ranges);
+    }
+    this.range3dDependents = this.range3dDependents.filter((r) => r !== rec);
+    this.tableDependents = this.tableDependents.filter((r) => r !== rec);
+    const expanded = this.expandPrecedents(rec);
+    this.expandedPrecedents.set(rec, expanded);
+    if (expanded) {
+      for (const cell of expanded.cells) {
+        const key = cellKey(
+          this.canonicalSheet(cell.sheet ?? rec.sheet),
+          cell.coord.row,
+          cell.coord.col,
+        );
+        const list = this.dependentsIndex.get(key) ?? [];
+        list.push(rec);
+        this.dependentsIndex.set(key, list);
+      }
+      for (const range of expanded.ranges) this.addRangeEntry(rec, range);
+      if (expanded.ranges3d.length > 0) this.range3dDependents.push(rec);
+      if (expanded.tables.length > 0) this.tableDependents.push(rec);
+    }
+    this.spills.refreshWatcher(rec);
+    this.refreshVolatile(rec);
+  }
+
+  /** Canonical sheet name for a precedent's as-written sheet. */
+  private canonicalSheet(sheet: string): string {
+    return this.store.resolveSheetName(sheet) ?? sheet;
+  }
+
+  private addRangeEntry(rec: CellRecord, range: RangeCoord): void {
+    const sheet = this.canonicalSheet(range.sheet ?? rec.sheet);
+    const entry: RangeEntry = {
+      rec,
+      startRow: Math.min(range.startRow, range.endRow),
+      endRow: Math.max(range.startRow, range.endRow),
+      startCol: Math.min(range.startCol, range.endCol),
+      endCol: Math.max(range.startCol, range.endCol),
+    };
+    if (entry.endRow - entry.startRow > RANGE_BUCKET_MAX_HEIGHT) {
+      const list = this.wideRanges.get(sheet) ?? [];
+      list.push(entry);
+      this.wideRanges.set(sheet, list);
+      return;
+    }
+    let byRow = this.rangeBuckets.get(sheet);
+    if (!byRow) {
+      byRow = new Map();
+      this.rangeBuckets.set(sheet, byRow);
+    }
+    const list = byRow.get(entry.startRow) ?? [];
+    list.push(entry);
+    byRow.set(entry.startRow, list);
+  }
+
+  private removeRangeEntries(rec: CellRecord, ranges: readonly RangeCoord[]): void {
+    for (const range of ranges) {
+      const sheet = this.canonicalSheet(range.sheet ?? rec.sheet);
+      const startRow = Math.min(range.startRow, range.endRow);
+      const endRow = Math.max(range.startRow, range.endRow);
+      if (endRow - startRow > RANGE_BUCKET_MAX_HEIGHT) {
+        const list = this.wideRanges.get(sheet);
+        if (list) {
+          this.wideRanges.set(
+            sheet,
+            list.filter((e) => e.rec !== rec),
+          );
+        }
+      } else {
+        const byRow = this.rangeBuckets.get(sheet);
+        const list = byRow?.get(startRow);
+        if (byRow && list) {
+          byRow.set(
+            startRow,
+            list.filter((e) => e.rec !== rec),
+          );
+        }
+      }
+    }
+  }
+
+  /**
+   * Recompute one record's volatile-affected flag from its
+   * precedents, propagating flips to dependents. Runs only when
+   * volatility exists somewhere; otherwise the flag is the
+   * record's own volatile bit.
+   */
+  private refreshVolatile(rec: CellRecord): void {
+    const anyVolatile = this.volatileSeen || [...this.namedLambdaVolatile.values()].some(Boolean);
+    if (!anyVolatile) {
+      rec.volatileAffected = rec.volatile || (this.namedLambdaVolatile.get(rec) ?? false);
+      return;
+    }
+    const queue: CellRecord[] = [rec];
+    const seen = new Set<string>();
+    for (const current of queue) {
+      const key = cellKey(current.sheet, current.row, current.col);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const p = this.expandedPrecedents.get(current);
+      const affected =
+        current.volatile ||
+        (this.namedLambdaVolatile.get(current) ?? false) ||
+        (p ? this.precedentsVolatile(current, p) : false);
+      if (affected !== current.volatileAffected) {
+        current.volatileAffected = affected;
+        queue.push(...this.dependentsOf(current.sheet, current.row, current.col));
+      }
+    }
   }
 
   /** Record that a volatile formula exists (enables volatile policy). */
@@ -195,7 +351,10 @@ export class DependencyGraph {
 
   private buildIndex(): void {
     this.dependentsIndex = new Map();
-    this.rangeDependents = [];
+    this.rangeBuckets = new Map();
+    this.wideRanges = new Map();
+    this.range3dDependents = [];
+    this.tableDependents = [];
     this.expandedPrecedents = new Map();
     this.namedLambdaVolatile = new Map();
     const records = [...this.store.allRecords()];
@@ -205,15 +364,18 @@ export class DependencyGraph {
       this.expandedPrecedents.set(rec, p);
       if (!p) continue;
       for (const cell of p.cells) {
-        const key = cellKey(cell.sheet ?? rec.sheet, cell.coord.row, cell.coord.col);
+        const key = cellKey(
+          this.canonicalSheet(cell.sheet ?? rec.sheet),
+          cell.coord.row,
+          cell.coord.col,
+        );
         const list = this.dependentsIndex.get(key) ?? [];
         list.push(rec);
         this.dependentsIndex.set(key, list);
       }
-      if (p.ranges.length > 0 || p.ranges3d.length > 0) {
-        this.rangeDependents.push(rec);
-      }
-      if (p.tables.length > 0) this.rangeDependents.push(rec);
+      for (const range of p.ranges) this.addRangeEntry(rec, range);
+      if (p.ranges3d.length > 0) this.range3dDependents.push(rec);
+      if (p.tables.length > 0) this.tableDependents.push(rec);
     }
     this.computeVolatileAffected(records);
   }
@@ -274,7 +436,7 @@ export class DependencyGraph {
 
   private precedentsVolatile(rec: CellRecord, p: Precedents): boolean {
     const recordAt = (sheet: string, r: number, c: number): CellRecord | undefined =>
-      this.store.get(sheet, r, c);
+      this.store.get(this.canonicalSheet(sheet), r, c);
     for (const cell of p.cells) {
       if (recordAt(cell.sheet ?? rec.sheet, cell.coord.row, cell.coord.col)?.volatileAffected) {
         return true;
@@ -328,20 +490,32 @@ export class DependencyGraph {
   dependentsOf(sheet: string, r: number, c: number): CellRecord[] {
     this.ensureIndex();
     const out: CellRecord[] = [...(this.dependentsIndex?.get(cellKey(sheet, r, c)) ?? [])];
-    for (const rec of this.rangeDependents) {
-      const p = this.expandedPrecedents.get(rec);
-      if (!p) continue;
-      if (rec.sheet === sheet && rec.row === r && rec.col === c) continue;
-      for (const range of p.ranges) {
-        const normalized = normalizeRange({ ...range, sheet: range.sheet ?? rec.sheet });
-        if (rangeContains(normalized, sheet, r, c)) {
-          out.push(rec);
-          break;
+    const isSelf = (rec: CellRecord): boolean =>
+      rec.sheet === sheet && rec.row === r && rec.col === c;
+    const byRow = this.rangeBuckets.get(sheet);
+    if (byRow) {
+      for (let startRow = Math.max(1, r - RANGE_BUCKET_MAX_HEIGHT); startRow <= r; startRow += 1) {
+        const entries = byRow.get(startRow);
+        if (!entries) continue;
+        for (const entry of entries) {
+          if (entry.endRow < r || entry.startCol > c || entry.endCol < c) continue;
+          if (!isSelf(entry.rec)) out.push(entry.rec);
         }
       }
-      // A structured reference depends on its table's whole
-      // rectangle (headers and totals included: renames and totals
-      // changes re-resolve the reference).
+    }
+    for (const entry of this.wideRanges.get(sheet) ?? []) {
+      if (entry.startRow > r || entry.endRow < r || entry.startCol > c || entry.endCol < c) {
+        continue;
+      }
+      if (!isSelf(entry.rec)) out.push(entry.rec);
+    }
+    // A structured reference depends on its table's whole
+    // rectangle (headers and totals included: renames and totals
+    // changes re-resolve the reference).
+    for (const rec of this.tableDependents) {
+      if (isSelf(rec)) continue;
+      const p = this.expandedPrecedents.get(rec);
+      if (!p) continue;
       for (const tableName of p.tables) {
         const t = this.tables.resolve(tableName, rec.sheet, rec.row, rec.col);
         if (t?.sheet === sheet && tableContains(t, r, c)) {
@@ -349,8 +523,13 @@ export class DependencyGraph {
           break;
         }
       }
-      // A 3D reference depends on the rectangle on every sheet of
-      // its span; the span is resolved against current sheet order.
+    }
+    // A 3D reference depends on the rectangle on every sheet of
+    // its span; the span is resolved against current sheet order.
+    for (const rec of this.range3dDependents) {
+      if (isSelf(rec)) continue;
+      const p = this.expandedPrecedents.get(rec);
+      if (!p) continue;
       for (const r3 of p.ranges3d) {
         const span = this.store.sheetSpan(r3.sheetFrom, r3.sheetTo);
         if (!span?.includes(sheet)) continue;
@@ -384,13 +563,18 @@ export class DependencyGraph {
     }
     const seen = new Set<string>([cellKey(sheet, r, c)]);
     if (excludeKey) seen.add(excludeKey);
-    while (queue.length > 0) {
-      const current = queue.shift();
-      if (!current) break;
+    for (const current of queue) {
       for (const dep of this.dependentsOf(current.sheet, current.row, current.col)) {
         const key = cellKey(dep.sheet, dep.row, dep.col);
         if (seen.has(key)) continue;
         seen.add(key);
+        // A record that is already dirty has dirty dependents:
+        // every dirtying path propagates transitively, and a
+        // dependent can only become clean by evaluating, which
+        // evaluates its precedents first. Stopping here keeps
+        // repeated writes along a chain linear instead of
+        // re-walking the whole dependent closure per write.
+        if (dep.dirty) continue;
         this.markDirty(dep);
         queue.push({ sheet: dep.sheet, row: dep.row, col: dep.col });
         // Dependents of spilled cells depend on the anchor
@@ -409,11 +593,100 @@ export class DependencyGraph {
     }
   }
 
-  /** Whether any formula cell is currently dirty. */
-  anyDirtyAnchor(): boolean {
-    for (const rec of this.store.allRecords()) {
-      if (rec.ast !== undefined && rec.dirty) return true;
+  /**
+   * Stored records a formula's expanded precedents touch: precedent
+   * cells, records inside precedent ranges and table rectangles,
+   * and spill anchors. The recalculator orders evaluation over
+   * these records iteratively, so dependency chains of any length
+   * evaluate without growing the host stack.
+   */
+  precedentRecords(rec: CellRecord): CellRecord[] {
+    this.ensureIndex();
+    const p = this.expandedPrecedents.get(rec);
+    if (!p) return [];
+    const out = new Map<string, CellRecord>();
+    const add = (target: CellRecord | undefined): void => {
+      if (target) out.set(cellKey(target.sheet, target.row, target.col), target);
+    };
+    const addCell = (sheet: string, r: number, c: number): void => {
+      const canonical = this.store.resolveSheetName(sheet) ?? sheet;
+      add(this.store.get(canonical, r, c));
+    };
+    for (const cell of p.cells) {
+      addCell(cell.sheet ?? rec.sheet, cell.coord.row, cell.coord.col);
     }
-    return false;
+    for (const s of p.spillRefs) {
+      addCell(s.sheet ?? rec.sheet, s.coord.row, s.coord.col);
+    }
+    const addRect = (sheet: string, range: RangeCoord): void => {
+      const canonical = this.store.resolveSheetName(sheet) ?? sheet;
+      const normalized = normalizeRange({ ...range, sheet: canonical });
+      for (const other of this.store.recordsOf(canonical)) {
+        if (rangeContains(normalized, canonical, other.row, other.col)) add(other);
+      }
+    };
+    for (const range of p.ranges) addRect(range.sheet ?? rec.sheet, range);
+    for (const r3 of p.ranges3d) {
+      const span = this.store.sheetSpan(r3.sheetFrom, r3.sheetTo);
+      if (span) for (const sheet of span) addRect(sheet, r3.range);
+    }
+    for (const tableName of p.tables) {
+      const t = this.tables.resolve(tableName, rec.sheet, rec.row, rec.col);
+      if (!t) continue;
+      for (const other of this.store.recordsOf(t.sheet)) {
+        if (tableContains(t, other.row, other.col)) add(other);
+      }
+    }
+    return [...out.values()];
+  }
+
+  /**
+   * Coordinates a formula reads, as cells and rectangles with
+   * canonical sheet names: precedent cells, spill references,
+   * ranges, 3D ranges per spanned sheet, and table rectangles.
+   * The recalculator uses these to order potential spill anchors
+   * before readers of coordinates their spills may cover.
+   */
+  readCoords(rec: CellRecord): {
+    cells: { sheet: string; row: number; col: number }[];
+    rects: { sheet: string; endRow: number; endCol: number }[];
+  } {
+    this.ensureIndex();
+    const cells: { sheet: string; row: number; col: number }[] = [];
+    const rects: { sheet: string; endRow: number; endCol: number }[] = [];
+    const p = this.expandedPrecedents.get(rec);
+    if (!p) return { cells, rects };
+    for (const cell of p.cells) {
+      cells.push({
+        sheet: this.canonicalSheet(cell.sheet ?? rec.sheet),
+        row: cell.coord.row,
+        col: cell.coord.col,
+      });
+    }
+    for (const s of p.spillRefs) {
+      cells.push({
+        sheet: this.canonicalSheet(s.sheet ?? rec.sheet),
+        row: s.coord.row,
+        col: s.coord.col,
+      });
+    }
+    const addRect = (sheet: string, range: RangeCoord): void => {
+      rects.push({
+        sheet: this.canonicalSheet(sheet),
+        endRow: Math.max(range.startRow, range.endRow),
+        endCol: Math.max(range.startCol, range.endCol),
+      });
+    };
+    for (const range of p.ranges) addRect(range.sheet ?? rec.sheet, range);
+    for (const r3 of p.ranges3d) {
+      const span = this.store.sheetSpan(r3.sheetFrom, r3.sheetTo);
+      if (span) for (const sheet of span) addRect(sheet, r3.range);
+    }
+    for (const tableName of p.tables) {
+      const t = this.tables.resolve(tableName, rec.sheet, rec.row, rec.col);
+      if (!t) continue;
+      rects.push({ sheet: t.sheet, endRow: t.endRow, endCol: t.endCol });
+    }
+    return { cells, rects };
   }
 }
