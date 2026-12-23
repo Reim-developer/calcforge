@@ -273,7 +273,10 @@ function formatNumericCore(v: number, section: string, percent: boolean): string
   const fracPattern = dot < 0 ? "" : core.slice(dot + 1);
   const thousands = intPattern.includes(",");
   const decimals = fracPattern.length;
-  const fixed = v.toFixed(decimals);
+  // The pattern length is attacker-controlled and toFixed throws
+  // above 100 digits; digits past 100 of a double are rendered as
+  // zeros by the fraction loop below (fracRaw runs out).
+  const fixed = v.toFixed(Math.min(decimals, 100));
   const [intRaw = "0", fracRaw = ""] = fixed.split(".");
   // Integer part: 0 forces digits, ? pads with spaces, # shows none.
   const intDigits = intPattern.replace(/,/g, "");
@@ -303,42 +306,234 @@ function formatNumericCore(v: number, section: string, percent: boolean): string
   return `${prefix}${body}${percent ? "%" : ""}${suffix}`;
 }
 
+interface FractionPattern {
+  readonly intPattern: string | undefined;
+  readonly numPattern: string;
+  readonly denPattern: string;
+}
+
+function isPlaceholder(ch: string): boolean {
+  return ch === "0" || ch === "#" || ch === "?";
+}
+
+/**
+ * Find the fraction pattern in a literal-stripped section, with the
+ * same result as the regular expression this replaces:
+ *   /([0#?]+)?\s*([0#?]+)\/([0#?]+|[0-9]+)/
+ * That expression is cubic on a long placeholder run not followed
+ * by a usable "/": the two placeholder groups can split the run in
+ * every possible way, retried at every start position. This scanner
+ * examines each maximal placeholder run once, so it is linear.
+ *
+ * Equivalence, by the shape of a leftmost match:
+ * - A match is anchored by a placeholder run (the numerator) ending
+ *   at a "/" whose denominator is a placeholder run, or a digit run
+ *   when it does not start with a placeholder character. Note "0"
+ *   is a placeholder, so "01" after the slash captures only "0".
+ * - If a second placeholder run precedes the numerator run with
+ *   only whitespace between, the first run is the integer pattern
+ *   and the second is the numerator (the greedy first group takes
+ *   the whole run, then whitespace, then the numerator).
+ * - With a single run before the slash, the greedy first group
+ *   backtracks by one character: a run of length >= 2 splits into
+ *   integer pattern (all but the last character) and a one-character
+ *   numerator; a run of length 1 leaves the integer pattern absent.
+ *   Unless whitespace immediately precedes the run: then the match
+ *   starts in that whitespace, earlier than the run itself, with
+ *   the integer pattern absent and the whole run as numerator.
+ *   (Whitespace preceded by a placeholder run never reaches this
+ *   case, because that earlier run already matched as the integer
+ *   pattern, or the shared slash had an unusable denominator.)
+ * - A run followed by whitespace and then a non-placeholder, or by
+ *   whitespace, a run, and no slash, cannot match from any start
+ *   position inside it; scanning resumes at the next run.
+ */
+function scanFractionPattern(codes: string): FractionPattern | undefined {
+  const n = codes.length;
+  let i = 0;
+  while (i < n) {
+    if (!isPlaceholder(codes[i] ?? "")) {
+      i += 1;
+      continue;
+    }
+    const runStart = i;
+    while (i < n && isPlaceholder(codes[i] ?? "")) i += 1;
+    const run = codes.slice(runStart, i);
+    // Denominator after a slash at position `slash`, if usable.
+    const denominatorAt = (slash: number): string | undefined => {
+      const first = codes[slash + 1] ?? "";
+      if (isPlaceholder(first)) {
+        let end = slash + 1;
+        while (end < n && isPlaceholder(codes[end] ?? "")) end += 1;
+        return codes.slice(slash + 1, end);
+      }
+      if (first >= "1" && first <= "9") {
+        let end = slash + 1;
+        while (end < n && (codes[end] ?? "") >= "0" && (codes[end] ?? "") <= "9") end += 1;
+        return codes.slice(slash + 1, end);
+      }
+      return undefined;
+    };
+    if (codes[i] === "/") {
+      const denPattern = denominatorAt(i);
+      if (denPattern !== undefined) {
+        const afterWhitespace = runStart > 0 && /\s/.test(codes[runStart - 1] ?? "");
+        return run.length >= 2 && !afterWhitespace
+          ? { intPattern: run.slice(0, -1), numPattern: run.slice(-1), denPattern }
+          : { intPattern: undefined, numPattern: run, denPattern };
+      }
+      i += 1; // Skip the slash; later runs may still match.
+      continue;
+    }
+    // Whitespace, then a second run, then a slash: integer pattern,
+    // numerator, denominator.
+    let j = i;
+    while (j < n && /\s/.test(codes[j] ?? "")) j += 1;
+    if (j > i && j < n && isPlaceholder(codes[j] ?? "")) {
+      let end = j;
+      while (end < n && isPlaceholder(codes[end] ?? "")) end += 1;
+      if (codes[end] === "/") {
+        const denPattern = denominatorAt(end);
+        if (denPattern !== undefined) {
+          return { intPattern: run, numPattern: codes.slice(j, end), denPattern };
+        }
+        i = end + 1; // Same slash, same unusable denominator.
+        continue;
+      }
+      // No slash after the second run: it may itself be the integer
+      // pattern of a following numerator run.
+      i = j;
+      continue;
+    }
+    // Otherwise this run cannot start a match; i is already past it.
+  }
+  return undefined;
+}
+
+/**
+ * Best rational approximation of frac (>= 0) with denominator at
+ * most maxDen, minimizing |frac - num/den| with num the nearest
+ * integer to frac * den (halves rounding up, as Math.round does for
+ * non-negative values), ties keeping the smallest denominator.
+ *
+ * Enumerating every denominator up to 10^k - 1 for a k-placeholder
+ * denominator is exponential in the pattern length (nine "?" built
+ * a 10^9-entry array and killed the process). Instead, candidate
+ * denominators come from the continued fraction of the exact binary
+ * value of frac: the last convergent within the bound, the boundary
+ * semiconvergent (largest intermediate fraction within the bound),
+ * its predecessor, and every earlier convergent denominator. The
+ * exact-arithmetic optimum is always the convergent or the boundary
+ * semiconvergent; the extra candidates keep the smallest-denominator
+ * tie rule intact when floating-point error values tie. Each
+ * candidate is scored with the same floating-point error expression
+ * the enumeration used.
+ */
+function bestApproximation(frac: number, maxDen: number): { num: number; den: number } {
+  if (frac === 0) return { num: 0, den: 1 };
+  if (Number.isInteger(frac)) return { num: frac, den: 1 };
+  const bound = BigInt(Math.min(maxDen, Number.MAX_SAFE_INTEGER));
+  // Exact rational value of the double: mantissa * 2^exponent.
+  const view = new DataView(new ArrayBuffer(8));
+  view.setFloat64(0, frac);
+  const bits = view.getBigUint64(0);
+  const exponentBits = Number((bits >> 52n) & 0x7ffn);
+  const mantissa =
+    exponentBits === 0 ? bits & ((1n << 52n) - 1n) : (bits & ((1n << 52n) - 1n)) | (1n << 52n);
+  const exponent = exponentBits === 0 ? -1074 : exponentBits - 1075;
+  // frac is not an integer, so exponent < 0 here in every case that
+  // reaches this point with a fractional part.
+  let num = mantissa;
+  let den = 1n;
+  if (exponent >= 0) {
+    num <<= BigInt(exponent);
+  } else {
+    den <<= BigInt(-exponent);
+  }
+  // Continued-fraction convergents p/q of num/den, keeping the last
+  // one whose denominator fits the bound.
+  const candidateDens = new Set<bigint>([1n]);
+  let pPrev = 0n;
+  let qPrev = 1n;
+  let pCurr = 1n;
+  let qCurr = 0n;
+  let a = num;
+  let b = den;
+  for (;;) {
+    const term = a / b;
+    const qNext = qPrev + term * qCurr;
+    if (qNext > bound) {
+      // Boundary semiconvergent: largest intermediate fraction
+      // between the previous convergent and this one within bound.
+      if (qCurr > 0n) {
+        const t = (bound - qPrev) / qCurr;
+        if (t >= 1n) {
+          candidateDens.add(qPrev + t * qCurr);
+          if (t >= 2n) candidateDens.add(qPrev + (t - 1n) * qCurr);
+        }
+      }
+      break;
+    }
+    const pNext = pPrev + term * pCurr;
+    pPrev = pCurr;
+    qPrev = qCurr;
+    pCurr = pNext;
+    qCurr = qNext;
+    candidateDens.add(qCurr);
+    const remainder = a - term * b;
+    if (remainder === 0n) break;
+    a = b;
+    b = remainder;
+  }
+  let bestNum = 0;
+  let bestDen = 1;
+  let bestErr = Number.POSITIVE_INFINITY;
+  const dens = [...candidateDens]
+    .filter((d) => d >= 1n && d <= bound)
+    .map((d) => Number(d))
+    .sort((x, y) => x - y);
+  for (const d of dens) {
+    const candidateNum = Math.round(frac * d);
+    const err = Math.abs(frac - candidateNum / d);
+    if (err < bestErr) {
+      bestErr = err;
+      bestNum = candidateNum;
+      bestDen = d;
+    }
+  }
+  return { num: bestNum, den: bestDen };
+}
+
 function formatFraction(value: number, section: string): string | undefined {
   const codes = stripLiterals(section);
-  const m = /([0#?]+)?\s*([0#?]+)\/([0#?]+|[0-9]+)/.exec(codes);
-  if (!m) return undefined;
-  const intPattern = m[1];
-  const numPattern = m[2] ?? "?";
-  const denPattern = m[3] ?? "?";
+  const pattern = scanFractionPattern(codes);
+  if (!pattern) return undefined;
+  const { intPattern, numPattern, denPattern } = pattern;
   const fixedDen = /^[0-9]+$/.test(denPattern) ? Number.parseInt(denPattern, 10) : undefined;
-  const maxDen = fixedDen ?? 10 ** denPattern.length - 1;
   const sign = value < 0 ? "-" : "";
   const abs = Math.abs(value);
   let whole = intPattern !== undefined ? Math.floor(abs) : 0;
   const frac = abs - whole;
-  // Best rational approximation with denominator <= maxDen.
-  let bestNum = 0;
-  let bestDen = 1;
-  let bestErr = Number.POSITIVE_INFINITY;
-  const dens =
-    fixedDen !== undefined ? [fixedDen] : Array.from({ length: maxDen }, (_v, i) => i + 1);
-  for (const den of dens) {
-    const num = Math.round(frac * den);
-    const err = Math.abs(frac - num / den);
-    if (err < bestErr) {
-      bestErr = err;
-      bestNum = num;
-      bestDen = den;
-    }
-  }
+  // A fixed denominator is a single candidate. fixedDen 0 arises
+  // from a denominator pattern of "0" or "00" (placeholders that are
+  // also digits); it historically produced 0/1, as does a fixed
+  // denominator too large to be finite.
+  const best =
+    fixedDen !== undefined
+      ? fixedDen === 0 || !Number.isFinite(fixedDen)
+        ? { num: 0, den: 1 }
+        : { num: Math.round(frac * fixedDen), den: fixedDen }
+      : bestApproximation(frac, 10 ** denPattern.length - 1);
+  let bestNum = best.num;
+  const bestDen = best.den;
   if (bestNum === bestDen && bestDen !== 0) {
     whole += 1;
     bestNum = 0;
   }
-  const pad = (n: number, pattern: string): string => {
+  const pad = (n: number, patternText: string): string => {
     const s = String(n);
-    if (pattern.includes("0")) return s.padStart(pattern.length, "0");
-    if (pattern.includes("?")) return s.padStart(pattern.length, " ");
+    if (patternText.includes("0")) return s.padStart(patternText.length, "0");
+    if (patternText.includes("?")) return s.padStart(patternText.length, " ");
     return s;
   };
   const parts: string[] = [];
