@@ -33,7 +33,13 @@ export function isError(v: CellValue): boolean {
   return v.kind === "error";
 }
 
-const NUMBER_TEXT_RE = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/;
+// The integer and fraction digit runs must not be adjacent
+// quantified groups over the same class (\d+\.?\d*): on a long
+// digit run with a failing suffix, every split of the run between
+// the two groups is retried, which is quadratic in attacker-
+// controlled text. Grouping the dot with the fraction run leaves
+// each split point failing in O(1).
+const NUMBER_TEXT_RE = /^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/;
 
 export function parseNumberText(text: string): number | undefined {
   const t = text.trim();
