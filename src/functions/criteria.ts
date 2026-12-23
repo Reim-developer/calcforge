@@ -30,28 +30,9 @@
 import { numberToText, parseNumberText } from "@/engine/coercion";
 import { parseDateTimeText } from "@/engine/dates";
 import type { CellValue } from "@/engine/types";
+import { wildcardMatch } from "@/functions/wildcard";
 
 export type CriteriaPredicate = (value: CellValue) => boolean;
-
-function wildcardToRegExp(pattern: string): RegExp {
-  let out = "^";
-  for (let i = 0; i < pattern.length; i += 1) {
-    const ch = pattern[i] ?? "";
-    if (ch === "~" && i + 1 < pattern.length && "*?~".includes(pattern[i + 1] ?? "")) {
-      const next = pattern[i + 1] ?? "";
-      out += next.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      i += 1;
-    } else if (ch === "*") {
-      out += ".*";
-    } else if (ch === "?") {
-      out += ".";
-    } else {
-      out += ch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    }
-  }
-  out += "$";
-  return new RegExp(out, "i");
-}
 
 function hasWildcard(s: string): boolean {
   // Escaped wildcards (~*, ~?) still need the pattern path.
@@ -68,10 +49,9 @@ function hasLiteralChar(s: string): boolean {
  * (MATCH/VLOOKUP type 0, XLOOKUP match_mode 2).
  */
 export function wildcardEqual(pattern: string, value: CellValue): boolean {
-  const re = wildcardToRegExp(pattern);
-  if (value.kind === "string") return re.test(value.value);
+  if (value.kind === "string") return wildcardMatch(pattern, value.value);
   if (value.kind === "number") {
-    return hasLiteralChar(pattern) && re.test(numberToText(value.value));
+    return hasLiteralChar(pattern) && wildcardMatch(pattern, numberToText(value.value));
   }
   return false;
 }

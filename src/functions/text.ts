@@ -25,6 +25,7 @@ import {
   type FunctionDef,
 } from "@/functions/registry";
 import { formatWithMask } from "@/functions/text-format";
+import { wildcardSearch } from "@/functions/wildcard";
 
 function intArg(n: number): number {
   return Math.trunc(n);
@@ -403,19 +404,8 @@ export const textFunctions: FunctionDef[] = [
     impl: (_c, find, within, start) => {
       const st = searchStart(within, start);
       if (typeof st !== "number") return st;
-      let pattern = "";
-      for (let i = 0; i < find.length; i += 1) {
-        const ch = find[i] ?? "";
-        if (ch === "~" && i + 1 < find.length) {
-          pattern += (find[i + 1] ?? "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-          i += 1;
-        } else if (ch === "*") pattern += ".*";
-        else if (ch === "?") pattern += ".";
-        else pattern += ch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      }
-      const re = new RegExp(pattern, "i");
-      const m = re.exec(within.slice(st - 1));
-      return m ? num(st + m.index) : VALUE_ERR;
+      const idx = wildcardSearch(find, within, st - 1);
+      return idx < 0 ? VALUE_ERR : num(idx + 1);
     },
   }),
   defineFunction({
