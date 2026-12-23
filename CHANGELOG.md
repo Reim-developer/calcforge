@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.6.1 - 2026-12-24
+
+### Security
+
+- Fixed a denial of service in TEXT() fraction formats: a crafted
+  format string could block evaluation for seconds or exhaust
+  memory when a cell value was read. The same class of issue was
+  fixed in wildcard matching (criteria and SEARCH) and in
+  numeric-text parsing. Reported by F1Security Team HLML
+  (@HLMLSAMDO); see the GitHub security advisory for details.
+  Upgrading from 0.3.0-0.6.0 is recommended for any application
+  that evaluates workbooks or formulas it does not control.
+
 ## 0.6.0 - 2026-12-10
 
 ### Added
